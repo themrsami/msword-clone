@@ -1,0 +1,15 @@
+{
+  "productName": "Foolscap",
+  "version": "0.1.0",
+  "identifier": "app.foolscap.writer",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src ipc: http://ipc.localhost https://en.wikipedia.org https://upload.wikimedia.org https://thumb.wikimedia.org; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": { "active": false, "publisher": "modulustools.com", "copyright": "Copyright 2026 modulustools.com", "shortDescription": "Foolscap word processor", "homepage": "https://modulustools.com", "icon": ["icons/icon.ico", "icons/icon.png"] }
+}

@@ -1,0 +1,85 @@
+// Proofing that stays on this computer: grammar and style rules, and a thesaurus.
+import { D, el } from './model.js';
+import { E, getSel, setSel, commit, insertText, ptext, rangeOf, on } from './editor.js';
+import { pane, paneIs, repaintPane, toast } from './ui.js';
+import * as O from './ops.js';
+import { S, call } from './files.js';
+
+const btn = (t, f, o = {}) => el('button', { type: 'button', textContent: t, onclick: f, ...o }), W = (s) => s.split(' '), any = (l) => l.join('|');
+const fix = (m, k, to) => m[0].slice(0, m[0].length - k.length) + to, like = (a, b) => (/^\p{Lu}/u.test(a) ? b[0].toUpperCase() + b.slice(1) : b);
+const PAST = { went: ['go', 'gone'], came: ['come', 'come'], saw: ['see', 'seen'], ate: ['eat', 'eaten'], took: ['take', 'taken'], wrote: ['write', 'written'], gave: ['give', 'given'], began: ['begin', 'begun'], broke: ['break', 'broken'], chose: ['choose', 'chosen'], drove: ['drive', 'driven'], spoke: ['speak', 'spoken'], knew: ['know', 'known'], grew: ['grow', 'grown'], flew: ['fly', 'flown'], threw: ['throw', 'thrown'], did: ['do', 'done'], forgot: ['forget', 'forgotten'], fell: ['fall', 'fallen'], rode: ['ride', 'ridden'], stole: ['steal', 'stolen'], swam: ['swim', 'swum'], sang: ['sing', 'sung'], drank: ['drink', 'drunk'], ran: ['run', 'run'], became: ['become', 'become'] };
+const THIRD = { have: 'has', do: 'does', are: 'is', go: 'goes', make: 'makes', need: 'needs', want: 'wants', know: 'knows', say: 'says', take: 'takes', get: 'gets', "don't": "doesn't", "haven't": "hasn't", "aren't": "isn't" }, PLURAL = { has: 'have', is: 'are', was: 'were', does: 'do', "doesn't": "don't", "hasn't": "haven't", "isn't": "aren't", "wasn't": "weren't", goes: 'go', makes: 'make', needs: 'need', wants: 'want', knows: 'know' };
+const AUX = '(?<!\\b(?:do|does|did|can|could|will|would|shall|should|may|might|must|let|make|makes|made|help|helps|helped|to|don.t|doesn.t|didn.t|won.t|can.t|that|and|or|have|had|see|saw|watch|hear|heard)\\s)';
+const SHORT = { 'in order to': 'to', 'due to the fact that': 'because', 'at this point in time': 'now', 'in the event that': 'if', 'with regard to': 'about', 'with regards to': 'about', 'in spite of the fact that': 'although', 'a large number of': 'many', 'the majority of': 'most', 'at the present time': 'now', 'for the purpose of': 'for', 'in the near future': 'soon', 'has the ability to': 'can', 'have the ability to': 'can', 'until such time as': 'until', 'in close proximity to': 'near', 'on a daily basis': 'daily', 'on a regular basis': 'regularly', 'each and every': 'every', 'first and foremost': 'first', 'take into consideration': 'consider', 'make a decision': 'decide' };
+const TWICE = { 'return back': 'return', 'repeat again': 'repeat', 'revert back': 'revert', 'advance planning': 'planning', 'past history': 'history', 'end result': 'result', 'free gift': 'gift', 'close proximity': 'proximity', 'unexpected surprise': 'surprise', 'completely eliminate': 'eliminate', 'final outcome': 'outcome', 'join together': 'join', 'combine together': 'combine', 'more better': 'better', 'most best': 'best' };
+/** [pattern, what is wrong, replacement or null, 's' for a matter of style] */
+const RULES = [
+  [/\b(\p{L}+)(\s+)\1\b/giu, 'Repeated word', (m) => (/^(had|that)$/i.test(m[1]) ? undefined : m[1])], [/(?<=[\p{L}\d,;:]) {2,}(?=[\p{L}\d])/gu, 'Extra spaces', () => ' '], [/[ \t]+([,.;:!?])(?=\s|$)/g, 'Space before punctuation', (m) => m[1]], [/([,;:])\1+|(?<!\.)\.\.(?!\.)/g, 'Repeated punctuation', (m) => m[0][0]],
+  [/(?<=[.!?]\s)(\p{Ll})(?=\p{L}*\s)/gu, 'Sentence starts in lower case', (m) => m[0].toUpperCase()], [/(?<=\p{L}),(?=\p{L})/gu, 'Missing space after a comma', () => ', '],
+];
+const EN = [
+  [/\bi\b(?=\s|['’](?:m|ve|d|ll)\b)(?!\.)/g, '“I” should be a capital', () => 'I'],
+  [/\b(could|should|would|must|might) of\b/gi, '“of” should be “have”', (m) => `${m[1]} have`], [/\balot\b/gi, '“a lot” is two words', (m) => like(m[0], 'a lot')], [/\birregardless\b/gi, 'The usual word is “regardless”', (m) => like(m[0], 'regardless')],
+  [/\b(a)\s+(?=(?!(?:uni(?!n|m)|use|usu|uti|eu|ewe|one\b|once\b|ubiq|ufo|uran|url|usb))[aeiou]\p{Ll})/giu, 'Use “an” before a vowel sound', (m) => (m[1] === 'A' ? 'An ' : 'an ')], [/\b(a)\s+(?=(?:hour|honest|hono[u]?r|heir)\p{Ll}*)/giu, 'Use “an” before a silent h', (m) => (m[1] === 'A' ? 'An ' : 'an ')], [/\b(an)\s+(?=(?!(?:hour|honest|honou?r|heir|herb|historic))[bcdfghjklmnpqrstvwxyz]\p{Ll}|uni(?:t|v|q|f|o)|use|usual|euro|one\b)/giu, 'Use “a” here', (m) => (m[1][0] === 'A' ? 'A ' : 'a ')],
+  [new RegExp(`${AUX}\\b(he|she|it)\\s+(${any(Object.keys(THIRD))})\\b`, 'gi'), 'The verb should match the subject', (m) => `${m[1]} ${THIRD[m[2].toLowerCase()]}`], [new RegExp(`${AUX}\\b(we|they|you)\\s+(${any(Object.keys(PLURAL))})\\b`, 'gi'), 'The verb should match the subject', (m) => `${m[1]} ${PLURAL[m[2].toLowerCase()]}`], [/(?<!\band\s)\bI\s+(has|is|does|are|were|goes)\b/g, 'The verb should match “I”', (m) => (m[1] === 'were' ? undefined : `I ${{ has: 'have', is: 'am', does: 'do', are: 'am', goes: 'go' }[m[1]]}`)],
+  [/\b(these|those)\s+(is|was|has)\b/gi, 'The verb should match the subject', (m) => `${m[1]} ${PLURAL[m[2].toLowerCase()]}`], [/\b(there)\s+(is|was)(?=\s+(?:many|several|few|two|three|four|five|six|seven|eight|nine|ten|\d*[2-9]|\d{2,})\s+\p{L}+s\b)/giu, 'More than one, so “are” or “were”', (m) => `${m[1]} ${PLURAL[m[2].toLowerCase()]}`],
+  [new RegExp(`\\b(did|didn't|didn’t|did not|does|doesn't|doesn’t|don't|don’t)\\s+(?:(not|never|he|she|it|they|we|you|I)\\s+)?(${any(Object.keys(PAST).filter((x) => x !== 'did'))})\\b`, 'gi'), 'Use the plain form of the verb after “did” or “does”', (m) => fix(m, m[3], PAST[m[3].toLowerCase()][0])], [new RegExp(`\\b(has|have|had|having)\\s+(?:(not|never|already|just)\\s+)?(${any(Object.keys(PAST).filter((x) => !/^(ran|became|came)$/.test(x) && x !== 'did'))}|came|became)\\b`, 'gi'), 'Use the other past form after “have”', (m) => fix(m, m[3], PAST[m[3].toLowerCase()][1])],
+  [/\byour(?=\s+(?:welcome|going to|not|doing|being)\b)/gi, 'Did you mean “you’re”?', (m) => like(m[0], 'you’re')], [/\byou['’]re(?=\s+(?:own|name|house|car|book|family|job|work|letter|email|address)\b)/gi, 'Did you mean “your”?', (m) => like(m[0], 'your')], [/\bits(?=\s+(?:a|an|the|been|not|going|important|clear|possible|likely|time|too|very)\b)/gi, 'Did you mean “it’s”?', (m) => like(m[0], 'it’s')], [/\bit['’]s(?=\s+(?:own|name|kind)\b)/gi, 'Did you mean “its”?', (m) => like(m[0], 'its')],
+  [/\btheir(?=\s+(?:is|are|was|were|will be|has been)\b)/gi, 'Did you mean “there”?', (m) => like(m[0], 'there')], [/\b(?:there|they['’]re)(?=\s+own\b)/gi, 'Did you mean “their”?', (m) => like(m[0], 'their')], [/\btheir(?=\s+(?:going|coming|doing|trying)\b)/gi, 'Did you mean “they’re”?', (m) => like(m[0], 'they’re')], [/\bwho['’]s(?=\s+(?:name|book|house|idea|turn|fault|responsibility)\b)/gi, 'Did you mean “whose”?', (m) => like(m[0], 'whose')],
+  [/\b(more|less|better|worse|rather|greater|larger|smaller|higher|lower|fewer|older|younger|faster|bigger|stronger|other)\s+then\b/gi, 'Comparisons use “than”', (m) => `${m[1]} than`], [/\b(will|can|could|would|might|may|to|not|don['’]t)\s+loose\b/gi, 'Did you mean “lose”?', (m) => `${m[1]} lose`], [/\bto(?=\s+(?:much|many)\b)/gi, 'Did you mean “too”?', (m) => like(m[0], 'too')],
+  [/\b(will|may|can|could|might|would|not)\s+effect\b(?!\s+(?:change|a change))/gi, 'Did you mean “affect”?', (m) => `${m[1]} affect`], [/\b(the|an)\s+affect(?=\s+(?:of|on)\b)/gi, 'Did you mean “effect”?', (m) => `${m[1]} effect`], [/\bless(?=\s+(?:people|items|errors|mistakes|pages|days|students|houses|files|words|cars|visitors)\b)/gi, 'Use “fewer” for things you can count', (m) => like(m[0], 'fewer')],
+  [/\b(can|could)\s+able\s+to\b/gi, '“can” already means “able to”', (m) => m[1]], [/\b(discuss|discussed|discussing)\s+about\b/gi, '“discuss” needs no “about”', (m) => m[1]], [/\bmarried\s+with\b/gi, 'The usual words are “married to”', () => 'married to'], [/\b(one of the)\s+(book|house|student|teacher|reason|problem|thing|day|way|person|place|country|city)\b/gi, 'After “one of the”, use the plural', (m) => `${m[1]} ${{ person: 'people', country: 'countries', city: 'cities' }[m[2].toLowerCase()] || `${m[2]}s`}`],
+  [/\b(don['’]t|doesn['’]t|didn['’]t|can['’]t|won['’]t|couldn['’]t)\s+\p{L}+\s+(nothing|nobody|no one|nowhere|none)\b/giu, 'Two negatives cancel out', (m) => fix(m, m[2], { nothing: 'anything', nobody: 'anybody', 'no one': 'anyone', nowhere: 'anywhere', none: 'any' }[m[2].toLowerCase()])],
+  [new RegExp(`\\b(${any(Object.keys(SHORT))})\\b`, 'gi'), 'Could be shorter', (m) => like(m[0], SHORT[m[0].toLowerCase()]), 's'], [new RegExp(`\\b(${any(Object.keys(TWICE))})\\b`, 'gi'), 'Says the same thing twice', (m) => like(m[0], TWICE[m[0].toLowerCase()]), 's'],
+  [/\b(is|are|was|were|be|been|being)\s+(?:\p{L}+ly\s+)?(\p{L}+ed|written|taken|given|made|done|seen|known|built|held|sent|found|kept)\s+by\b/giu, 'Passive voice. Naming who did it first is often clearer', null, 's'], [/\b(very|really|quite|basically|actually|literally)\s+(?=\p{L})/giu, 'This word can often go', () => '', 's'],
+];
+const PAIRS = [['(', ')'], ['[', ']'], ['“', '”']];
+export function check(t, lang = D.doc.lang || 'en') {
+  const out = [], put = (m, name, to, style) => out.push({ o: m.index, e: m.index + m[0].length, name, was: m[0], to, style: !!style });
+  for (const [re, name, f, st] of /^en/i.test(lang) ? [...RULES, ...EN] : RULES.slice(0, 4)) for (const m of t.matchAll(re)) { const to = f ? f(m) : null; if (to !== undefined && to !== m[0]) put(m, name, to, st); }
+  if (/^en/i.test(lang)) for (const m of t.matchAll(/[^.!?]+[.!?]*/g)) if ((m[0].match(/\S+/g) || []).length > 40) put(m, 'Long sentence, over 40 words', null, true);
+  for (const [a, b] of PAIRS) { const n = t.split(a).length - t.split(b).length; if (n && !/^\s*[\p{L}\d]{1,3}\)/u.test(t)) { const i = n > 0 ? t.lastIndexOf(a) : t.indexOf(b); out.push({ o: i, e: i + 1, name: n > 0 ? `This ${a} is never closed` : `This ${b} was never opened`, was: t[i], to: null, style: false }); } }
+  return out.sort((a, b) => a.o - b.o).filter((x, i, l) => !i || x.o >= l[i - 1].e || x.style !== l[i - 1].style);
+}
+
+/* ---------- as you type ---------- */
+
+const seen = new WeakMap(), skip = new Set(); let live = [], timer = 0;
+/** Spaces between two differently dressed pieces are there for the look of it. */
+const sameRun = (p, x) => { const r = rangeOf({ p, o: x.o }, { p, o: x.e }); return r.startContainer === r.endContainer; };
+const issues = (p) => { const t = ptext(p), s = seen.get(p), k = `${D.doc.lang}|${t}`; if (s?.k === k) return s.l; const l = (t.length > 3 ? check(t) : []).filter((x) => x.name !== 'Extra spaces' || sameRun(p, x)); seen.set(p, { k, l }); return l; };
+const all = () => O.bodyParas().filter((p) => !p.dataset.gen).flatMap((p) => issues(p).filter((x) => !skip.has(x.name + x.was)).map((x) => ({ ...x, p })));
+function sweep() {
+  if (!D.doc || S.settings.grammar === false || paneIs('writing')) { CSS.highlights.delete('gram'); live = []; return; }
+  const c = getSel(); live = all().filter((x) => !x.style && !(c.empty && c.a.p === x.p && c.a.o >= x.o && c.a.o <= x.e + 1)).slice(0, 2000); const r = live.map((x) => rangeOf({ p: x.p, o: x.o }, { p: x.p, o: x.e })); r.length ? CSS.highlights.set('gram', new Highlight(...r)) : CSS.highlights.delete('gram');
+}
+export const soon = () => { clearTimeout(timer); timer = setTimeout(sweep, 700); };
+on('change', soon);
+const put = (x) => { if (E.locked || !x.p.isConnected) return; setSel({ p: x.p, o: x.o }, { p: x.p, o: x.e }); if (x.to === '') { insertText(''); const s = getSel(); if (!s.empty) document.execCommand('delete'); } else insertText(x.to); commit(); };
+/** What the right-click menu offers at this place. */
+export function advice({ p, o }) { const x = live.find((q) => q.p === p && o >= q.o && o <= q.e); return !x ? [] : [{ head: x.name }, ...(x.to != null ? [{ label: x.to.trim() ? `Change to “${x.to.trim()}”` : 'Take it out', i: 'accept', run: () => put(x) }] : []), { label: 'Ignore', run: () => { skip.add(x.name + x.was); sweep(); } }, '-']; }
+export function writing(reveal) {
+  CSS.highlights.delete('gram');
+  pane('writing', 'Editor', (b) => {
+    const l = all(), g = l.filter((x) => !x.style), s = l.filter((x) => x.style), mark = l.map((x) => rangeOf({ p: x.p, o: x.o }, { p: x.p, o: x.e })); mark.length ? CSS.highlights.set('flag', new Highlight(...mark)) : CSS.highlights.delete('flag');
+    const item = (x) => el('div', { className: 'item' }, el('div', { className: 'who', textContent: x.name }), el('p', {}, x.was.trim() ? (x.was.length > 90 ? `${x.was.trim().slice(0, 90)}…` : x.was) : '(spaces)', x.to != null && x.to.trim() ? el('b', { textContent: `  →  ${x.to}` }) : null), el('div', { className: 'do' }, btn('Show', () => { setSel({ p: x.p, o: x.o }, { p: x.p, o: x.e }); reveal(); }), x.to != null ? btn(x.to === '' ? 'Take out' : 'Fix', () => put(x)) : null, btn('Ignore', () => { skip.add(x.name + x.was); repaintPane('writing'); })));
+    b.replaceChildren(el('p', { className: 'none', textContent: l.length ? `${l.length} to look at` : 'Nothing to fix. Spelling mistakes are underlined on the page as you type; right-click one for suggestions.' }), ...(g.length ? [el('h3', { textContent: `Grammar and punctuation (${g.length})` }), ...g.slice(0, 150).map(item)] : []), ...(s.length ? [el('h3', { textContent: `Clearer writing (${s.length})` }), ...s.slice(0, 100).map(item)] : []), el('p', { className: 'none', textContent: 'These are rules, not a person: they catch common slips and will miss others.' }));
+  });
+}
+
+/* ---------- thesaurus ---------- */
+
+function wordHere() { const s = getSel(), p = s.start.p, t = ptext(p); if (!s.empty && s.start.p === s.end.p) { const w = t.slice(s.start.o, s.end.o); if (w.trim() && w.length < 60) { const a = s.start.o + w.length - w.trimStart().length; return { p, o: a, e: a + w.trim().length, w: w.trim() }; } } let a = s.start.o, b = a; while (a > 0 && /[\p{L}'’-]/u.test(t[a - 1])) a--; while (b < t.length && /[\p{L}'’-]/u.test(t[b])) b++; return { p, o: a, e: b, w: t.slice(a, b) }; }
+export const synonyms = (w) => call('synonyms', { word: w }).catch(() => null);
+const swap = (at, to) => { if (E.locked) return toast('Editing is off. Switch to Editing at the top right to make changes.'); if (!at?.p.isConnected || ptext(at.p).slice(at.o, at.e) !== at.w) return toast('The text has changed. Click in the word and look it up again.'); const t = /^\p{Lu}+$/u.test(at.w) && at.w.length > 1 ? to.toUpperCase() : like(at.w, to); setSel({ p: at.p, o: at.o }, { p: at.p, o: at.e }); insertText(t); commit(); at.e = at.o + t.length; at.w = t; };
+const KIND = { n: 'noun', v: 'verb', a: 'adjective', r: 'adverb' };
+/** The first few, for the right-click menu. */
+export async function quickWords() { const at = wordHere(); if (!at.w) return null; const r = await synonyms(at.w); return r?.groups.length ? { at, words: [...new Set(r.groups.flatMap((g, i) => (i && g[1].length ? g[1] : [...g[1], ...g[2].slice(0, 4)])))].slice(0, 8), use: (w) => swap(at, w) } : null; }
+export function thesaurus(online) {
+  CSS.highlights.delete('flag'); let at = wordHere(), ask = at.w, got = null; const load = async (w) => { ask = w; got = null; const r = await synonyms(w); got = r || { groups: [] }; repaintPane('thesaurus'); };
+  pane('thesaurus', 'Thesaurus', (b) => {
+    const i = el('input', { value: ask, 'aria-label': 'Word to look up', placeholder: 'Type a word', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); load(i.value.trim()); } } }), words = (l, cls) => el('div', { className: 'syn' }, l.map((w) => el('button', { type: 'button', className: cls || '', textContent: w, title: at.w ? `Replace “${at.w}”. Right-click looks this word up` : 'Look this word up', onclick: () => (at.w ? swap(at, w) : load(w)), oncontextmenu: (e) => { e.preventDefault(); load(w); } })));
+    b.replaceChildren(el('div', { className: 'synask' }, i, btn('Look up', () => { const h = wordHere(); if (i.value.trim() === ask && h.w) { at = h; load(h.w); } else load(i.value.trim()); })), ...(!ask ? [el('p', { className: 'none', textContent: 'Click in a word, or type one above.' })] : !got ? [] : got.groups.length ? [got.word !== ask.toLowerCase() ? el('p', { className: 'none', textContent: `Showing “${got.word}”` }) : '', ...got.groups.map(([k, same, near, anti]) => el('div', { className: 'item' }, el('div', { className: 'who', textContent: `${KIND[k]}` }), same.length ? words(same) : '', near.length ? el('div', { className: 'who', textContent: 'Related' }) : '', near.length ? words(near) : '', anti.length ? el('div', { className: 'who', textContent: 'Opposite' }) : '', anti.length ? words(anti) : ''))] : [el('p', { className: 'none', textContent: `Nothing for “${ask}”. The word list is English.` })]), btn('Look online instead', online), el('p', { className: 'none', textContent: 'Word list: WordNet, Princeton University.' }));
+  }); if (ask) load(ask);
+}
+void W;

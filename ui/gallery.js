@@ -1,0 +1,35 @@
+// Pictures for menus: small drawings of what each choice does, and grids of them.
+import { el, renderBlocks } from './model.js';
+import { closeMenu } from './ui.js';
+import { SHAPES } from './shapes.js';
+
+const art = (inner, w = 32, h = 32) => { const t = document.createElement('template'); t.innerHTML = `<svg class="mini-art" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" fill="none" stroke="currentColor" aria-hidden="true">${inner}</svg>`; return t.content.firstChild; };
+const lines = (x, y, w, n, gap = 3, cls = 'q') => Array.from({ length: n }, (_, i) => `<path class="${cls}" d="M${x} ${y + i * gap}h${i === n - 1 && n > 2 ? w * 0.7 : w}"/>`).join('');
+const sheet = (x, y, w, h) => `<path class="pp" d="M${x} ${y}h${w}v${h}h${-w}z"/>`;
+const blue = (d) => `<path class="bl" d="${d}"/>`, solid = (x, y, w, h) => `<path class="bf" d="M${x} ${y}h${w}v${h}h${-w}z"/>`;
+
+export const ART = {
+  margins: (t, l) => { const a = Math.max(2, t / 14), b = Math.max(2, l / 14); return art(sheet(5, 1.5, 22, 29) + lines(5 + b, 1.5 + a + 1.5, 22 - 2 * b, Math.floor((29 - 2 * a) / 3)) + blue(`M5 ${1.5 + a}h22M5 ${30.5 - a}h22M${5 + b} 1.5v29M${27 - b} 1.5v29`)); },
+  orient: (land) => art(land ? sheet(2, 7, 28, 19) + lines(6, 12, 20, 4) : sheet(7, 2, 19, 28) + lines(10, 7, 13, 7)),
+  size: (w, h) => { const k = 28 / 1190, a = w * k, b = h * k; return art(sheet(16 - a / 2, 30 - b, a, b)); },
+  cols: (n, rule) => { const gap = 2.5, w = (18 - gap * (n - 1)) / n; return art(sheet(4, 1.5, 24, 29) + Array.from({ length: n }, (_, i) => lines(7 + i * (w + gap), 6, w, 8)).join('') + (rule ? blue('M16 5v22') : '')); },
+  colsUneven: (left) => art(sheet(4, 1.5, 24, 29) + lines(7, 6, left ? 5 : 10.5, 8) + lines(left ? 14.5 : 20, 6, left ? 10.5 : 5, 8)),
+  brk: (k) => art(k === 'column' ? sheet(4, 1.5, 24, 29) + lines(7, 6, 8, 3) + blue('M7 16h8') + lines(17.5, 6, 8, 7) : k === 'wrap' ? sheet(4, 1.5, 24, 29) + lines(7, 6, 18, 2) + solid(7, 13, 8, 8) + lines(17, 14, 8, 1) + lines(7, 25, 18, 1) : k === 'cont' ? sheet(4, 1.5, 24, 29) + lines(7, 6, 18, 3) + blue('M4 16h24') + lines(7, 20, 8, 3) + lines(17, 20, 8, 3) : sheet(4, 1.5, 24, 12) + lines(7, 5, 18, 2) + blue('M4 16h24') + sheet(4, 18.5, 24, 12) + lines(7, 22, 18, 2)),
+  wrap: (k) => art({ inline: lines(3, 6, 26, 1) + solid(3, 10, 9, 9) + lines(14, 18, 15, 1) + lines(3, 23, 26, 2), left: lines(3, 5, 26, 1) + solid(3, 9, 11, 11) + lines(17, 10, 12, 4, 3.3) + lines(3, 24, 26, 2), right: lines(3, 5, 26, 1) + solid(18, 9, 11, 11) + lines(3, 10, 12, 4, 3.3) + lines(3, 24, 26, 2), block: lines(3, 4, 26, 2) + solid(10, 10, 12, 11) + lines(3, 25, 26, 2), tight: lines(3, 5, 26, 1) + '<circle class="bf" cx="11" cy="15" r="6.5"/>' + lines(20, 10, 9, 4, 3.3) + lines(3, 25, 26, 2), through: lines(3, 5, 26, 1) + '<path class="bf" d="M11 8l7 13H4z"/>' + lines(17, 9, 12, 2) + lines(20, 15, 9, 2) + lines(3, 25, 26, 2), behind: solid(8, 8, 16, 16) + lines(3, 5, 26, 8), front: lines(3, 5, 26, 8) + solid(8, 8, 16, 16) }[k] || ''),
+  bd: (s) => { const e = { t: 'M5 5h22', b: 'M5 27h22', l: 'M5 5v22', r: 'M27 5v22', h: 'M5 16h22', v: 'M16 5v22', d: 'M5 5l22 22', u: 'M5 27L27 5' }; return art(`<path class="dot" d="M5 5h22v22H5zM16 5v22M5 16h22"/>${[...s].map((c) => `<path class="hv" d="${e[c]}"/>`).join('')}`); },
+  drop: (n, out) => art(sheet(3, 1.5, 26, 29) + (n ? `<text x="${out ? 4 : 7}" y="${10 + n * 2.6}" font-size="${n * 4.6}" class="tx">A</text>` : '') + lines(n && !out ? 17 : 12, 7, n && !out ? 9 : 14, 3) + lines(n && out ? 12 : 7, 17, n && out ? 14 : 19, 3)),
+  num: (at, al) => { const y = at === 'hdr' ? 6.5 : 28, x = { left: 6, center: 14.5, right: 22.5 }[al]; return art(sheet(3, 1.5, 26, 29) + `<text x="${x}" y="${y}" font-size="6.5" class="tx">1</text>` + lines(7, at === 'hdr' ? 11 : 6, 18, 6)); },
+  strip: (at, runs, al) => { const y = at === 'hdr' ? 9 : 54, x = { left: 12, center: 60, right: 108 }[al || 'left'], an = { left: 'start', center: 'middle', right: 'end' }[al || 'left']; const t = document.createElement('i'); t.textContent = runs; return art(`${sheet(2, 2, 116, 60)}<text x="${x}" y="${y + 3}" text-anchor="${an}" font-size="7" class="tx">${t.innerHTML}</text>${lines(12, at === 'hdr' ? 22 : 12, 96, at === 'hdr' ? 10 : 9, 4)}`, 120, 64); },
+  shape: (k, s = 24) => { const [, f, , o = {}] = SHAPES[k], tall = /^[lr]brace$/.test(k), w = tall ? s * 0.4 : s, h = o.open && !tall ? s * 0.7 : /round|rect|snip|fterm|falt|fprocess|fpre|callo|callr|arrow$/.test(k) && !/^[ud]/.test(k) ? s * 0.72 : s; return art(`<g transform="translate(${(s + 4 - w) / 2} ${(s + 4 - h) / 2})"><path class="sh" fill-rule="evenodd" d="${f(w, h)}"/>${o.tail ? `<path class="hd" d="M${w} ${h}l-6-1 3-4z"/>` : ''}${o.head ? '<path class="hd" d="M0 0l6 1-3 4z"/>' : ''}</g>`, s + 4, s + 4); },
+  align: (a) => art({ left: '<path class="hv" d="M4 3v26"/>' + solid(6, 7, 18, 7) + solid(6, 18, 11, 7), center: '<path class="hv" d="M16 3v26"/>' + solid(7, 7, 18, 7) + solid(10.5, 18, 11, 7), right: '<path class="hv" d="M28 3v26"/>' + solid(8, 7, 18, 7) + solid(15, 18, 11, 7), top: '<path class="hv" d="M3 4h26"/>' + solid(7, 6, 7, 18) + solid(18, 6, 7, 11), middle: '<path class="hv" d="M3 16h26"/>' + solid(7, 7, 7, 18) + solid(18, 10.5, 7, 11), bottom: '<path class="hv" d="M3 28h26"/>' + solid(7, 8, 7, 18) + solid(18, 15, 7, 11), hspread: '<path class="hv" d="M3 4v24M29 4v24"/>' + solid(7, 9, 5, 14) + solid(13.5, 9, 5, 14) + solid(20, 9, 5, 14), vspread: '<path class="hv" d="M4 3h24M4 29h24"/>' + solid(9, 7, 14, 5) + solid(9, 13.5, 14, 5) + solid(9, 20, 14, 5) }[a]),
+  turn: (k) => art({ right: '<path class="hv" d="M9 24a9 9 0 1 1 14-8"/><path class="hd" d="M19 14l4.5 6 3-7z"/>', left: '<path class="hv" d="M23 24a9 9 0 1 0-14-8"/><path class="hd" d="M13 14l-4.5 6-3-7z"/>', half: '<path class="hv" d="M7 16a9 9 0 0 1 18 0"/><path class="hd" d="M21 15l4 7 4-7z"/>', fh: solid(4, 8, 10, 16) + '<path class="dot" d="M18 8h10v16H18z"/><path class="hv" d="M16 4v24"/>', fv: solid(8, 4, 16, 10) + '<path class="dot" d="M8 18h16v10H8z"/><path class="hv" d="M4 16h24"/>' }[k]),
+  layer: (k) => art(/^f/.test(k) ? '<path class="dot" d="M12 4h16v16H12z"/>' + solid(4, 12, 16, 16) : solid(4, 12, 16, 16) + '<path class="pp" d="M12 4h16v16H12z"/>'),
+};
+
+/** A grid of pictures to choose from. items: {face, label, run, on}; big faces show their label underneath. */
+export function gallery(items, { cols = 4, label, names = true, w = 0 } = {}) {
+  return el('div', { className: `gall${names ? '' : ' bare'}`, role: 'group', 'aria-label': label, style: `grid-template-columns:repeat(${cols}, ${w ? `${w}px` : 'auto'})` },
+    items.filter(Boolean).map((i) => el('button', { type: 'button', title: i.label, 'aria-label': i.label, 'aria-pressed': i.on == null ? null : String(!!i.on), disabled: i.dis, onclick: () => { closeMenu(); i.run(); } }, i.face, names ? el('span', { textContent: i.label }) : null)));
+}
+/** A page drawn small, in the document's own styles. */
+export const thumb = (blocks, page = {}) => el('div', { className: 'thumb paper' }, el('div', { style: page.ml ? `padding:${page.mt}pt ${page.mr}pt` : '' }, renderBlocks(blocks)));

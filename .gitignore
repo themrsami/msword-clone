@@ -1,0 +1,5 @@
+target/
+gen/
+app/
+TODO.md
+node_modules/

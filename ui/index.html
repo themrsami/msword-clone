@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foolscap</title>
+<link rel="stylesheet" href="app.css">
+<style id="docstyles"></style>
+</head>
+<body>
+<div id="app" hidden>
+  <header id="top" data-tauri-drag-region>
+    <span class="logo" aria-hidden="true"></span>
+    <button id="auto" role="switch" aria-checked="false">AutoSave <i></i></button>
+    <div id="quick"></div>
+    <span id="fname" data-tauri-drag-region></span>
+    <button id="labelbtn" aria-haspopup="menu" aria-expanded="false"></button>
+    <button id="finder" aria-haspopup="dialog" aria-expanded="false"><span>Search</span></button>
+    <button id="me" title="Account"></button>
+  </header>
+  <div id="bar">
+    <button id="file">File</button>
+    <div id="tabs" role="tablist" aria-label="Ribbon"></div>
+    <div id="right">
+      <button id="cmbtn" aria-pressed="false">Comments</button>
+      <button id="modebtn" class="caret" aria-haspopup="menu" aria-expanded="false">Editing</button>
+      <button id="sharebtn" class="fill caret" aria-haspopup="menu" aria-expanded="false">Share</button>
+    </div>
+  </div>
+  <div id="strip">
+    <div id="tools" role="tabpanel"></div>
+    <button id="fold" title="Collapse the ribbon  Ctrl+F1" aria-label="Collapse the ribbon"></button>
+  </div>
+  <div id="ruler" hidden></div>
+  <main>
+    <aside id="nav" hidden aria-label="Navigation"></aside>
+    <div id="vruler" hidden></div>
+    <div id="mid">
+      <div id="desk">
+        <div id="stack" class="paper">
+          <div id="sheets"></div>
+          <div id="doc" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Document"></div>
+          <div id="over" aria-hidden="true"></div>
+          <div id="grips" hidden></div>
+          <div id="tblui"></div>
+        </div>
+      </div>
+      <div id="splitbar" hidden role="separator" aria-orientation="horizontal" aria-label="Move the split" tabindex="0"></div>
+      <div id="second" hidden aria-label="Second view of this document"></div>
+    </div>
+    <aside id="pane" hidden></aside>
+  </main>
+  <footer id="status">
+    <button id="st-page"></button>
+    <button id="st-words"></button>
+    <button id="st-proof" title="Editor" aria-label="Editor"></button>
+    <button id="st-lang"></button>
+    <button id="st-access"></button>
+    <span id="st-save" role="status"></span>
+    <span class="gap"></span>
+    <button id="st-focus">Focus</button>
+    <div id="views" role="group" aria-label="View"></div>
+    <button id="zout" aria-label="Zoom out" title="Zoom out">−</button>
+    <input id="zoom" type="range" min="10" max="190" step="1" value="100" aria-label="Zoom">
+    <button id="zin" aria-label="Zoom in" title="Zoom in">+</button>
+    <button id="st-zoom">100%</button>
+  </footer>
+</div>
+<div id="home" hidden></div>
+<div id="win"><button id="w-min" aria-label="Minimise"></button><button id="w-max" aria-label="Maximise"></button><button id="w-close" aria-label="Close"></button></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
