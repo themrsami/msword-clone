@@ -291,7 +291,7 @@ pub fn read(b: &[u8]) -> Result<Loaded, String> {
                         if let Some(r) = runs.first_mut() { r.t = r.t.trim_start().into(); }
                         runs.retain(|r| !r.t.is_empty() || r.br.is_some());
                         for r in &mut runs { r.va = None; r.size = None; r.font = None; r.color = None; }
-                        d.notes.insert(id.clone(), Note { kind: f.kind.into(), runs });
+                        d.notes.insert(id.clone(), Note { kind: f.kind.into(), style: None, nh: false, runs });
                         fr.last_mut().unwrap().runs.push(Run { note: Some(id), ..Default::default() });
                     } else {
                         match f.kind { "header" | "headerr" => d.hdr = f.blocks, "footer" | "footerr" => d.ftr = f.blocks, "headerf" => d.hdr1 = f.blocks, "footerf" => d.ftr1 = f.blocks, "headerl" => d.hdr2 = f.blocks, "footerl" => d.ftr2 = f.blocks, _ => {} }

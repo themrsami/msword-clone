@@ -1,4 +1,4 @@
-<p align="center"><img src="icons/icon.png" width="88" alt="Foolscap logo"></p>
+<p align="center"><img src="icons/logo.svg" width="96" alt="Foolscap logo"></p>
 <h1 align="center">Foolscap: a free Microsoft Word alternative for Windows</h1>
 
 <p align="center">
@@ -24,9 +24,9 @@ You need 64-bit Windows 10 or 11 with the [WebView2 runtime](https://developer.m
 ## Why Foolscap
 
 - **Made for Word files.** DOCX is the native format, so there is no import or export step.
-- **Close to Word's own layout.** We compared 36 textbook chapters (25 chemistry, 11 mathematics) with PDFs made by Microsoft Word. On average 99.3% of the text landed on the same page.
+- **Close to Word's own layout.** We compared 36 textbook chapters (25 chemistry, 11 mathematics) with PDFs made by Microsoft Word. On average 99.3% of the text landed on the same page for chemistry and 97.2% for mathematics.
 - **Familiar.** The same tabs, the same shortcuts, and KeyTips when you press Alt.
-- **Small.** One program of about 13 MB, not a suite.
+- **Small.** One program of about 15 MB, not a suite.
 - **Private.** Documents stay on your computer. The internet is used only when you ask for it: online pictures, translation or opening a link. Dictate uses the voice typing built into Windows.
 
 ## Supported file formats

@@ -17,7 +17,7 @@ Everything in [Foolscap](../README.md), the free Microsoft Word alternative by [
 - Superscript, subscript, highlighting, glow, reflection, gradients
 - Character spacing, kerning and ligatures
 - Change Case, Format Painter (double-click to lock), Clear Formatting
-- Right-to-left text
+- Right-to-left text and tables, and reading guides over letters (ruby)
 
 ## Paragraphs and lists
 - Alignment, indents, exact and at-least line spacing
@@ -32,7 +32,7 @@ Everything in [Foolscap](../README.md), the free Microsoft Word alternative by [
 - Table styles, banded rows, header row, total row
 - Borders for each cell, line style and width, shading
 - Merge cells, split cells, split table, AutoFit, distribute rows and columns, text direction
-- Heading rows repeated on every page
+- Heading rows repeated on every page, and tall rows split over pages
 - Formulas and sorting
 - Tables in headers and footers
 - Excel sheets
@@ -67,11 +67,11 @@ Everything in [Foolscap](../README.md), the free Microsoft Word alternative by [
 - Footnotes and endnotes
 - Captions, bookmarks, cross-references
 - Sources, citations and bibliography
-- Fields, building blocks, content controls
+- Fields, including IF with a field inside it, building blocks, content controls linked to stored data
 
 ## Review
 - Track changes: text, formatting, paragraphs, tables, moves
-- Comments with replies
+- Comments with replies, kept with their resolved state
 - Compare two documents
 - Spelling, rule-based grammar checks (English), offline thesaurus (English), custom AutoCorrect
 - Word count, accessibility checker

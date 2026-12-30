@@ -1,6 +1,6 @@
 [package]
 name = "foolscap"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Foolscap, a free Microsoft Word alternative for Windows that opens, edits and saves DOCX files. A product of modulustools.com"
 authors = ["modulustools.com"]
@@ -29,6 +29,7 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 sha2 = "0.10"
 getrandom = "0.3"
+lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

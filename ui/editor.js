@@ -154,8 +154,18 @@ export function travel(step) {
   reveal();
 }
 /** Call after every change. Typing is grouped; everything else is one undo step. */
+/** Text in a locked field can't be changed: the caret is in it, or what is chosen touches it. */
+export function barred(r) {
+  if (!E.root.querySelector('[data-lock]')) return false;
+  const s = getSelection(), q = r || (s.rangeCount ? s.getRangeAt(0) : null); if (!q) return false;
+  const inside = (n) => (n?.nodeType === 1 ? n : n?.parentNode)?.closest?.('[data-lock]');
+  if (inside(q.startContainer) || inside(q.endContainer)) return true;
+  if (q.collapsed) return false; const x = document.createRange(); x.setStart(q.startContainer, q.startOffset); x.setEnd(q.endContainer, q.endOffset);
+  return [...E.root.querySelectorAll('[data-lock]')].some((n) => x.intersectsNode(n));
+}
 export function commit(kind = 'edit') {
   if (E.hold) return;
+  hooks.link?.();
   if (kind === 'type') {
     clearTimeout(timer);
     timer = setTimeout(push, 700);
@@ -251,7 +261,7 @@ export function format(patch, s = getSel()) {
   }
   eachRun(s, (r) => { const n = { ...r, ...(typeof patch === 'function' ? patch(r) : patch) }; return D.doc.track && !r.ins ? noted(n, r, 'fc') : n; });
 }
-const PLAIN = (r) => { const { t, ins, del, cm, fc, pc, cc, runs, k, sec, obj, note, f, bm, br, ...x } = clean(r); return x; };
+const PLAIN = (r) => { const { t, ins, del, cm, fc, pc, cc, runs, k, sec, obj, note, f, bm, be, ruby, pm, br, ...x } = clean(r); return x; };
 const same = (a, b) => { const s = (o) => JSON.stringify(Object.entries(PLAIN(o)).filter(([, v]) => v !== false && v !== 0).sort()); return s(a) === s(b); };
 /** With tracking on, a change of look remembers how it was. Back to how it was means no change. */
 function noted(now, was, key) { const m = was[key] || { ...mark(), was: PLAIN(was) }; return { ...now, [key]: same(now, m.was) ? null : m }; }
@@ -276,10 +286,16 @@ export function eachRun(s, fn, kind) {
   setSel(...keep); E.cells = s.cells || null;
   commit(kind);
 }
+/** A style can bring its own numbering, as headings often do; leaving that style leaves the numbering behind. */
+function listed(d, n) {
+  if (!('style' in n) || 'list' in n || n.style === d.style) return n;
+  const was = styleOf(d.style).num, now = n.style && styleOf(n.style).num, off = { list: null, lid: null, lvl: null, il: null, fi: null };
+  return now ? { ...off, ...now, ...n } : was && d.list && d.lid === was.lid ? { ...off, ...n } : n;
+}
 export function formatPara(patch, ps = paras()) {
   if (E.locked) return;
   const s = getSel();
-  ps.forEach((p, i) => { const d = J(p, 'p'); const n = { ...d, ...(typeof patch === 'function' ? patch(d, i) : patch) }; dressP(p, D.doc.track ? noted(n, d, 'pc') : n); settle(p); });
+  ps.forEach((p, i) => { const d = J(p, 'p'); const n = { ...d, ...listed(d, typeof patch === 'function' ? patch(d, i) : patch) }; dressP(p, D.doc.track ? noted(n, d, 'pc') : n); settle(p); });
   setSel(s.a, s.f); E.cells = s.cells || null;
   commit();
 }
@@ -295,7 +311,7 @@ export function insertRuns(runs, s = getSel()) {
   const next = cut(p, o);
   let n = 0;
   for (const r of runs.flatMap(splitTabs)) {
-    const node = renderRun(D.doc.track && !r.bm ? { ...r, ins: mark() } : r);
+    const node = renderRun(D.doc.track && !r.bm && !r.be ? { ...r, ins: mark() } : r);
     p.insertBefore(node, next);
     n += len(node);
   }
@@ -472,7 +488,9 @@ export function enter() {
   for (let c = first; c;) { const nx = c.nextSibling; if (!c.classList?.contains('ph')) q.append(c); c = nx; }
   const { pb, cb, drop, gen, pc, ...rest } = d;
   const atEnd = !plen(q), after = atEnd && styleOf(d.style).next;
-  if (after && !d.list) { if (after === 'Normal') delete rest.style; else rest.style = after; } else
+  const own = styleOf(d.style).num, numbered = own && d.list && d.lid === own.lid && atEnd && (after || styleOf(d.style).ol != null);
+  if (numbered) for (const k of ['list', 'lid', 'lvl', 'il', 'fi']) delete rest[k];
+  if (after && (!d.list || numbered)) { if (after === 'Normal') delete rest.style; else rest.style = after; } else
   if (atEnd && styleOf(d.style).ol != null || ['Title', 'Subtitle'].includes(d.style) && atEnd) { delete rest.style; }
   dressP(q, rest);
   if (d.sec) dressP(p, { ...J(p, 'p'), sec: null });
@@ -599,6 +617,7 @@ export function attach(root) {
   root.addEventListener('beforeinput', (e) => {
     const t = e.inputType;
     if (E.locked && !e.target.closest?.('[data-free]')) return e.preventDefault();
+    if (barred(t.startsWith('delete') ? e.getTargetRanges()[0] : null)) { e.preventDefault(); return hooks.barred?.(); }
     if (composing || t === 'insertCompositionText') return;
     if (t === 'insertText') {
       if (e.data?.length === 1) { E.fix?.(e.data); if (smart(e.data)) return e.preventDefault(); }

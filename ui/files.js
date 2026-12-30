@@ -144,7 +144,9 @@ export async function fresh(make = blank) { if (await safe()) { const d = make()
 export async function exportPdf(path) {
   const p = path || (await call('pick', { kind: 'pdf', save: true, name: `${S.path ? S.path.replace(/\.\w+$/, '') : guess()}.pdf` }).catch(fail)); if (!p) return;
   $('st-save').textContent = 'Making the PDF';
-  try { await busyless(); const pages = printMode(true); await new Promise((r) => setTimeout(r, 60)); await call('export_pdf', { path: p, w: D.doc.page.w, h: D.doc.page.h, pages, mixed: !!V.mixed || !!V.mirrored }); toast(`Saved ${nameOf(p)}, ${pages} ${pages === 1 ? 'page' : 'pages'}`); } catch (e) { fail(e); } finally { printMode(false); title(); }
+  try { await busyless(); const wait = () => new Promise((r) => setTimeout(r, 60)), pages = printMode(true), runs = V.runs; await wait();
+    if (V.mixed) { for (const [part, r] of runs.entries()) { printMode(true, part); await wait(); await call('export_pdf', { path: p, w: r.w, h: r.h, pages: r.n, part }); } await call('join_pdf', { path: p, parts: runs.length }); } // the browser shrinks everything when one sheet is wider, so each paper size is made by itself
+    else await call('export_pdf', { path: p, w: D.doc.page.w, h: D.doc.page.h, pages, mixed: !!V.mirrored }); toast(`Saved ${nameOf(p)}, ${pages} ${pages === 1 ? 'page' : 'pages'}`); } catch (e) { fail(e); } finally { printMode(false); title(); }
 }
 /** Printing starts from the app's own page: preview, printer, copies. */
 export async function print() { await busyless(); await home('print'); }

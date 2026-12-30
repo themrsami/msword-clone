@@ -118,9 +118,9 @@ export function styleCss() {
   });
   for (const t of D.doc.tstyles || []) {
     const q = `.paper table[data-ts="${CSS.escape(t.id)}"]`, cell = (sel, fill, ink, bold) => `${q}${sel}{${fill ? `background-color:${colour(fill)};` : ''}}${q}${sel}>p{${ink ? `color:${colour(ink)};` : ''}${bold ? 'font-weight:700;' : ''}}`;
-    if (t.bf) s.push(cell('[data-bands]:not([data-header])>tbody>tr:nth-child(odd)>td', t.bf), cell('[data-bands][data-header]>tbody>tr:nth-child(even)>td', t.bf));
+    if (t.bf) s.push(cell('[data-bands]>tbody>tr[data-bn="1"]>td', t.bf)); if (t.bf2) s.push(cell('[data-bands]>tbody>tr[data-bn="2"]>td', t.bf2));
     if (t.fb) s.push(cell('[data-firstcol]>tbody>tr>td:first-child', null, null, true));
-    s.push(cell('[data-total]>tbody>tr:last-child>td', t.tf, t.tc, t.tb), cell('[data-header]>tbody>tr:first-child>td', t.hf, t.hc, t.hb));
+    s.push(cell('[data-total]>tbody>tr:last-child>td', t.tf, t.tc, t.tb), cell('[data-header]>tbody>tr:not([data-bn])>td', t.hf, t.hc, t.hb));
   }
   return s.join('\n');
 }
@@ -136,7 +136,7 @@ const ord = (i) => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1) && i % 10] |
 export const FMT = { decimal: String, lowerLetter: (i) => alpha(i), upperLetter: (i) => alpha(i).toUpperCase(), lowerRoman: (i) => roman(i), upperRoman: (i) => roman(i).toUpperCase(), decimalZero: (i) => String(i).padStart(2, '0'), ordinal: ord, none: () => '' };
 export const pageText = (i) => { const q = hooks.pageNo?.(i), p = D.doc.page; return q ? (FMT[q.fmt] || String)(q.no) : (FMT[p.nfmt] || String)(i + (p.nstart ?? 1) - 1); };
 export function marker(kind, lvl, counts, def) {
-  if (def?.[lvl]?.f) return def[lvl].f === 'bullet' ? def[lvl].t : def[lvl].t.replace(/%(\d)/g, (_, k) => (FMT[def[k - 1]?.f] || String)(counts[k - 1] ?? 1));
+  if (def?.[lvl]?.f) return def[lvl].f === 'bullet' ? def[lvl].t : def[lvl].t.replace(/%(\d)/g, (_, k) => ((!def[lvl].lgl && FMT[def[k - 1]?.f]) || String)(counts[k - 1] ?? 1));
   if (BULLETS[kind]) return BULLETS[kind][lvl % 3];
   if (kind === 'multi') return counts.slice(0, lvl + 1).map((c) => c || 1).join('.');
   return num((CYCLES[kind] || 'dai')[lvl % 3], counts[lvl]) + (kind === 'paren' ? ')' : '.');
@@ -167,7 +167,8 @@ export function renumber(root) {
     c[l] = (c[l] ?? first(l) - 1) + 1;
     c.length = l + 1;
     for (let i = 0; i < l; i++) c[i] ??= first(i);
-    const m = marker(d.list, l, c, def), font = def?.[l]?.font;
+    const m = marker(d.list, l, c, def), font = def?.[l]?.font, bold = def?.[l]?.b;
+    if (bold == null) p.style.removeProperty('--mkw'); else p.style.setProperty('--mkw', bold ? 700 : 400);
     if (p.dataset.mk !== m) p.dataset.mk = m;
     if (def?.[l]?.pic) p.dataset.mkp = `${d.lid}-${l}`; else if (p.dataset.mkp) delete p.dataset.mkp;
     if (font) p.style.setProperty('--mkf', family(font)); else p.style.removeProperty('--mkf');
@@ -178,7 +179,7 @@ export function renumber(root) {
 
 /** Each tab is a piece of its own, so it can be stretched to its stop. */
 export const splitTabs = (r) => (!isAtom(r) && r.t?.includes('\t') && r.t !== '\t' ? r.t.split(/(\t)/).filter(Boolean).map((t) => ({ ...r, t })) : [r]);
-export const isAtom = (r) => !!(r.obj || r.note || r.f || r.math || r.bm);
+export const isAtom = (r) => !!(r.obj || r.note || r.f || r.math || r.bm || r.be || r.ruby);
 export function runCss(r) {
   let c = '';
   if (r.b != null) c += `font-weight:${r.b ? 700 : 400};`;
@@ -215,7 +216,7 @@ export function dress(e, r) {
   const { t, ...rest } = clean(r);
   e.dataset.r = JSON.stringify(rest);
   e.style.cssText = runCss(t && /[\u2700-\u27bf]/.test(t) ? { ...rest, t } : rest) + (t && /^ +$/.test(t) ? 'line-height:0;' : ''); // spaces never make a line taller
-  for (const [k, v] of [['ins', rest.ins && 1], ['del', rest.del && 1], ['fc', rest.fc && 1], ['mv', (rest.ins || rest.del)?.mv && 1], ['cm', rest.cm?.join(' ')], ['href', rest.href], ['cs', rest.st], ['hide', rest.hide && 1], ['cci', rest.cc?.i], ['cct', rest.cc?.t], ['ccp', rest.cc?.ph && 1]]) {
+  for (const [k, v] of [['ins', rest.ins && 1], ['del', rest.del && 1], ['fc', rest.fc && 1], ['mv', (rest.ins || rest.del)?.mv && 1], ['cm', rest.cm?.join(' ')], ['href', rest.href], ['cs', rest.st], ['hide', rest.hide && 1], ['cci', rest.cc?.i], ['cct', rest.cc?.t], ['lock', /content/i.test(rest.cc?.lock || '') && 1], ['ccp', rest.cc?.ph && 1]]) {
     if (v) e.dataset[k] = v; else delete e.dataset[k];
   }
   const title = (rest.ins || rest.del)?.mv ? `Moved by ${stamp(rest.ins || rest.del)}` : rest.ins ? `Added by ${stamp(rest.ins)}` : rest.del ? `Deleted by ${stamp(rest.del)}` : rest.href ? (rest.href[0] === '#' ? 'Ctrl+click to go there' : `${rest.href}\nCtrl+click to follow`) : rest.fc ? `Formatted by ${stamp(rest.fc)}` : '';
@@ -225,7 +226,7 @@ export function dress(e, r) {
 export const hooks = { object: () => el('span'), field: (f, t) => t };
 
 export function renderRun(r) {
-  if (r.br) return el('br');
+  if (r.br) return el('br', r.br === 'para' ? { className: 'np' } : {});
   if (r.t === '\t' && !isAtom(r)) return dress(el('span', { className: 'tab', textContent: '\t' }), r);
   if (!isAtom(r)) return Object.keys(clean({ ...r, t: null })).length ? dress(el('span', { textContent: r.t || '' }), r) : document.createTextNode(r.t || '');
   const e = dress(el('span', { className: 'atom', contentEditable: 'false' }), r);
@@ -242,6 +243,10 @@ export function renderRun(r) {
     e.classList.add('bm');
     e.dataset.bm = r.bm;
     e.title = `Bookmark: ${r.bm}`;
+  } else if (r.be) {
+    e.classList.add('bm'); e.dataset.be = r.be;
+  } else if (r.ruby) {
+    const { b, t, size, font } = r.ruby, rt = el('rt', { textContent: t, style: `font-size:${n(size || (r.size || 11) / 2)}pt;${font ? `font-family:${family(font)}` : ''}` }), q = el('ruby', { textContent: b }); q.append(rt); e.classList.add('ruby'); e.append(q); e.title = 'Double-click to change the letters or how they are read';
   } else if (r.math) {
     e.classList.add('math');
     paintMath(e, r.math, r.b, r.size);
@@ -390,7 +395,7 @@ export function placeObject(e, o) {
   // The room a turned object needs is the box around its corners.
   const a = ((o.rot || 0) * Math.PI) / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a)), d = o.data || {};
   e.style.cssText = `width:${n(o.w * c + o.h * s)}pt;height:${n(o.w * s + o.h * c)}pt;`;
-  if (/front|behind/.test(o.wrap)) e.style.cssText += `left:${n(o.x || 0)}pt;top:${n(o.y || 0)}pt;z-index:${o.wrap === 'front' ? 100 + (o.z || 0) : -1};`;
+  if (/front|behind|both/.test(o.wrap)) e.style.cssText += `left:${n(o.x || 0)}pt;top:${n(o.y || 0)}pt;z-index:${o.wrap === 'front' ? 100 + (o.z || 0) : o.wrap === 'both' ? 1 : -1};`;
   if (o.kind === 'image' && (o.wrap || 'inline') === 'inline') e.style.verticalAlign = `${n(J(e, 'r').pos || 0)}pt`; // pictures stand on the line, as in Word
   if (o.rx || o.ry || o.ax || o.ay) hooks.anchor?.(e, o);
   let inner = hooks.object(o);
@@ -435,10 +440,11 @@ export function dressP(p, d) {
   if (d.list) p.style.setProperty('--hang', `${n(Math.max(-own.fi, 0))}pt`);
   p.dir = d.rtl ? 'rtl' : '';
   if (!d.rtl) p.removeAttribute('dir');
-  for (const [k, v] of [['list', d.list], ['gen', d.gen], ['pb', d.pb && 1], ['sec', d.sec && 1], ['pc', d.pc && 1], ['ctl', d.ctl?.i], ['cb', d.cb && 1], ['drop', d.drop], ['tabs', d.tabs?.length && 1]]) {
+  for (const [k, v] of [['list', d.list], ['gen', d.gen], ['pb', d.pb && 1], ['sec', d.sec && 1], ['pc', d.pc && 1], ['pm', d.pm && (d.pm.del ? 'del' : 'ins')], ['ctl', d.ctl?.i], ['cb', d.cb && 1], ['drop', d.drop], ['top0', d.top0 && d.pb && 1], ['tabs', d.tabs?.length && 1]]) {
     if (v) p.dataset[k] = v; else delete p.dataset[k];
   }
   if (d.drop) p.style.setProperty('--drop', d.drop);
+  if (d.drop && d.dst?.color) p.style.setProperty('--dropc', colour(d.dst.color)); else p.style.removeProperty('--dropc');
   if (!d.list) delete p.dataset.mk;
   return strut(p);
 }
@@ -484,7 +490,7 @@ export function unhang(root) {
 }
 export function renderP(d) {
   const p = dressP(el('p'), d);
-  for (const r of d.runs || []) p.append(...(d.gen && !r.f && r.t?.includes('\t') ? [leader(r)] : splitTabs(r).flatMap((q) => hung(q, r.font || styleOf(d.style).font || 'Calibri'))));
+  for (const r of d.runs || []) p.append(...(d.gen && !d.tabs?.length && !r.f && r.t?.includes('\t') ? [leader(r)] : splitTabs(r).flatMap((q) => hung(q, r.font || styleOf(d.style).font || 'Calibri'))));
   return settle(p);
 }
 // "Title <tab> 4" in a contents list: the tab stretches and carries the dots.
@@ -516,7 +522,7 @@ export function renderBlocks(blocks) {
       if (r.br === 'page' || r.br === 'column') {
         const flag = r.br === 'page' ? { pb: true } : { cb: true };
         if (!cur.runs.length && r.br === 'column') { cur.cb = true; continue; }
-        cur = { ...b, pb: false, drop: null, ...flag, runs: [] };
+        cur = { ...b, pb: false, top0: false, drop: null, dst: null, ...flag, runs: [] };
         parts.push(cur);
       } else cur.runs.push(r);
     }
@@ -526,8 +532,10 @@ export function renderBlocks(blocks) {
   if (next.pb || next.cb) f.append(renderP(next));
   return f;
 }
+/** A row added or deleted while changes are tracked. */
+export function markRow(tr, m) { if (m?.ins || m?.del) { tr.dataset.tr = JSON.stringify(m); tr.dataset.trk = m.del ? 'del' : 'ins'; } else { delete tr.dataset.tr; delete tr.dataset.trk; } }
 export function renderTable(t) {
-  const { rows, cols, k, rh, ns, ...d } = t;
+  const { rows, cols, k, rh, ns, rt, ...d } = t;
   const e = el('table');
   e.append(el('colgroup'), el('tbody'));
   setCols(e, cols?.length ? cols : [100]);
@@ -542,6 +550,7 @@ export function renderTable(t) {
     e.tBodies[0].append(tr);
     const h = rh?.[e.tBodies[0].rows.length - 1]; if (h) { tr.dataset.h = h; tr.style.height = `${Math.abs(h)}pt`; }
     if (ns?.[e.tBodies[0].rows.length - 1]) tr.dataset.ns = 1;
+    markRow(tr, rt?.[e.tBodies[0].rows.length - 1]);
   }
   return edges(e);
 }
@@ -555,6 +564,7 @@ export function edges(t) {
   // A row whose text stays with the next paragraph stays with the next row.
   const kept = (r) => { const p = r.cells[0]?.querySelector(':scope > p'); return !!p && (p.dataset.p.includes('"kn":true') || (!p.dataset.p.includes('"kn":false') && !!styleOf(p.dataset.s).kn)); };
   for (const r of rows) r.toggleAttribute('data-kn', kept(r)); t.toggleAttribute('data-kn', !!rows.length && kept(rows[rows.length - 1]));
+  const top = t.hasAttribute('data-header') ? J(t, 't').hr || 1 : 0; rows.forEach((r, i) => { if (i < top) r.removeAttribute('data-bn'); else r.dataset.bn = ((i - top) % 2) + 1; });
   if (t.edged === key) return t; t.edged = key;
   const d = J(t, 't'), kind = d.border || 'grid', lw = d.lw || (d.lw === undefined ? 0.75 : 0.5), base = d.pad?.length === 4 ? d.pad : [0, 5.4, 0, 5.4], grid = rows.map(() => []), all = [];
   rows.forEach((r, y) => { let x = 0; for (const c of r.cells) { while (grid[y][x]) x++; const q = { c, x, y, w: c.colSpan, h: c.rowSpan, d: J(c, 'c') }; all.push(q); for (let j = y; j < Math.min(rows.length, y + q.h); j++) for (let i = x; i < x + q.w; i++) grid[j][i] = q; x += q.w; } });
@@ -584,10 +594,12 @@ export function dressTable(e, d) {
   if (d.ts) e.dataset.ts = d.ts; else delete e.dataset.ts;
   const st = d.ts && D.doc.tstyles?.find((s) => s.id === d.ts);
   e.style.setProperty('--line', d.color ? colour(d.color) : st?.color ? colour(st.color) : '#8a8f8c');
+  if (d.bs) e.style.setProperty('--ls', d.bs); else e.style.removeProperty('--ls');
   e.style.setProperty('--lw', dots(d.lw || (d.lw === undefined ? 0.75 : 0.5)));
   e.style.marginLeft = d.il && (d.align || 'left') === 'left' ? `calc(${n(d.il)}pt + var(--cl, 0px))` : '';
   e.style.maxWidth = d.il < 0 && (d.align || 'left') === 'left' ? `calc(100% + ${n(-d.il)}pt)` : '';
   if (d.pad?.length === 4) e.style.setProperty('--pad', d.pad.map((v) => `${n(v)}pt`).join(' ')); else e.style.removeProperty('--pad');
+  if (d.rtl) e.dir = 'rtl'; else e.removeAttribute('dir');
   if (d.alt) e.setAttribute('aria-label', d.alt); else e.removeAttribute('aria-label');
   return e;
 }
@@ -621,7 +633,7 @@ export const getCols = (t) => JSON.parse(t.dataset.cols);
 
 export function readRun(c) {
   if (c.nodeType === 3) return c.data ? { t: c.data } : null;
-  if (c.nodeName === 'BR') return c.classList.contains('ph') ? null : { br: 'line' };
+  if (c.nodeName === 'BR') return c.classList.contains('ph') ? null : { br: c.classList.contains('np') ? 'para' : 'line' };
   if (c.nodeType !== 1) return null;
   const r = J(c, 'r');
   if (c.classList.contains('atom')) return r.f ? { ...r, t: c.dataset.t ?? c.textContent } : r;
@@ -639,8 +651,8 @@ export function readP(p) {
   return { k: 'p', ...d };
 }
 export function readTable(t) {
-  const rh = [...t.rows].map((r) => +r.dataset.h || 0), ns = [...t.rows].map((r) => !!r.dataset.ns);
-  return { k: 'table', ...J(t, 't'), ...(rh.some(Boolean) ? { rh } : {}), ...(ns.some(Boolean) ? { ns } : {}), cols: getCols(t), rows: [...t.rows].map((r) => [...r.cells].map((c) => clean({ ...J(c, 'c'), cs: c.colSpan > 1 ? c.colSpan : null, rs: c.rowSpan > 1 ? c.rowSpan : null, blocks: readBlocks(c) }))) };
+  const rh = [...t.rows].map((r) => +r.dataset.h || 0), ns = [...t.rows].map((r) => !!r.dataset.ns), rt = [...t.rows].map((r) => (r.dataset.tr ? JSON.parse(r.dataset.tr) : null));
+  return { k: 'table', ...J(t, 't'), ...(rh.some(Boolean) ? { rh } : {}), ...(ns.some(Boolean) ? { ns } : {}), ...(rt.some(Boolean) ? { rt } : {}), cols: getCols(t), rows: [...t.rows].map((r) => [...r.cells].map((c) => clean({ ...J(c, 'c'), cs: c.colSpan > 1 ? c.colSpan : null, rs: c.rowSpan > 1 ? c.rowSpan : null, blocks: readBlocks(c) }))) };
 }
 export function readBlocks(root) {
   const o = [];

@@ -209,10 +209,13 @@ impl W<'_> {
         let cats = format!("<c:strRef><c:f>Sheet1!$A$2:$A${last}</c:f><c:strCache><c:ptCount val=\"{}\"/>{}</c:strCache></c:strRef>", rows.len(), rows.iter().enumerate().map(|(i, r)| format!("<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>", esc(&r.0))).collect::<String>());
         let points = |f: String, v: Vec<Option<f64>>| format!("<c:numRef><c:f>{f}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{}\"/>{}</c:numCache></c:numRef>", v.len(), v.iter().enumerate().filter_map(|(i, x)| x.map(|x| format!("<c:pt idx=\"{i}\"><c:v>{x}</c:v></c:pt>"))).collect::<String>());
         let labels = d["labels"] == true;
+        let mix = d.get("mix").filter(|m| matches!(kind, "column" | "line") && m["types"].as_array().is_some_and(|t| t.len() == names.len()));
         let ser = |i: usize| {
             let c = color(i);
             let mut x = format!("<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/><c:tx><c:strRef><c:f>Sheet1!${0}$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>{1}</c:v></c:pt></c:strCache></c:strRef></c:tx>", col(i), esc(names[i]));
             let marker = format!("<c:marker><c:symbol val=\"circle\"/><c:size val=\"6\"/>{}</c:marker>", paint(&c));
+            let kind = match mix { Some(m) => m["types"][i].as_str().unwrap_or("column"), _ => kind };
+            let labels = mix.map(|m| m["lab"][i].is_string()).unwrap_or(labels);
             match kind {
                 "pie" | "ring" => {
                     let mut by: Vec<usize> = (0..rows.len()).collect();
@@ -249,6 +252,26 @@ impl W<'_> {
         let ax = |tag: &str, id: u32, cross: u32, pos: &str, grid: bool| format!("<c:{tag}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"{}\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{pos}\"/>{}<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"{}\"/>{thin}<c:crossAx val=\"{cross}\"/><c:crosses val=\"{}\"/>{}</c:{tag}>",
             if bar && tag == "catAx" { "maxMin" } else { "minMax" }, if grid { format!("<c:majorGridlines>{thin}</c:majorGridlines>") } else { String::new() }, if tag == "catAx" { "low" } else { "nextTo" }, if bar && tag == "valAx" { "max" } else { "autoZero" }, if tag == "catAx" { "<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/>" } else { "<c:crossBetween val=\"between\"/>" });
         let axes = match kind { "pie" | "ring" => String::new(), "scatter" => (ax("valAx", 111111, 222222, "b", false) + &ax("valAx", 222222, 111111, "l", true)).replace("\"between\"", "\"midCat\""), _ => ax("catAx", 111111, 222222, if bar { "l" } else { "b" }, false) + &ax("valAx", 222222, 111111, if bar { "b" } else { "l" }, true) };
+        let (plot, axes) = match mix {
+            None => (plot, axes),
+            // Columns first and lines over them, each with the scale it belongs to.
+            Some(m) => {
+                let right = |i: usize| m["right"][i] == true;
+                let pick = |line: bool, r: bool| -> String { (0..names.len()).filter(|i| (m["types"][*i] == "line") == line && right(*i) == r).map(ser).collect() };
+                let ids = |r: bool| if r { "<c:axId val=\"333333\"/><c:axId val=\"444444\"/>" } else { "<c:axId val=\"111111\"/><c:axId val=\"222222\"/>" };
+                let mut p = String::new();
+                for r in [false, true] { let b = pick(false, r); if !b.is_empty() { let _ = write!(p, "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{b}<c:gapWidth val=\"{}\"/>{}</c:barChart>", m["gap"].as_f64().unwrap_or(150.0) as i32, ids(r)); } }
+                for r in [false, true] { let b = pick(true, r); if !b.is_empty() { let _ = write!(p, "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{b}<c:marker val=\"1\"/>{}</c:lineChart>", ids(r)); } }
+                let dress = |x: String, a: &Value| {
+                    let n = |k: &str, t: &str| a[k].as_f64().map(|v| format!("<c:{t} val=\"{v}\"/>")).unwrap_or_default();
+                    let t = a["title"].as_str().filter(|t| !t.is_empty()).map(|t| format!("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"900\" b=\"0\"/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"900\" b=\"0\"/><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>", esc(t))).unwrap_or_default();
+                    x.replacen("<c:orientation val=\"minMax\"/>", &format!("<c:orientation val=\"minMax\"/>{}{}", n("max", "max"), n("min", "min")), 1).replacen("<c:numFmt", &format!("{t}<c:numFmt"), 1).replacen("<c:crossBetween val=\"between\"/>", &format!("<c:crossBetween val=\"between\"/>{}", n("step", "majorUnit")), 1)
+                };
+                let mut a = ax("catAx", 111111, 222222, "b", false) + &dress(ax("valAx", 222222, 111111, "l", true), &m["l"]);
+                if (0..names.len()).any(right) { a += &ax("catAx", 333333, 444444, "b", false).replacen("<c:delete val=\"0\"/>", "<c:delete val=\"1\"/>", 1); a += &dress(ax("valAx", 444444, 333333, "r", false), &m["r"]).replacen("<c:crosses val=\"autoZero\"/>", "<c:crosses val=\"max\"/>", 1); }
+                (p, a)
+            }
+        };
         let title = s(d, "title").map(|t| format!("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"1300\" b=\"1\"/></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"1300\" b=\"1\"/><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>", esc(t))).unwrap_or_default();
         let legend = if names.len() > 1 || matches!(kind, "pie" | "ring") { format!("<c:legend><c:legendPos val=\"{}\"/><c:overlay val=\"0\"/></c:legend>", if matches!(kind, "pie" | "ring") { "r" } else { "t" }) } else { String::new() };
         let x = format!("{HEAD}<c:chartSpace xmlns:c=\"{A}/chart\" xmlns:a=\"{A}/main\" xmlns:r=\"{REL}\"><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart>{title}<c:autoTitleDeleted val=\"{}\"/><c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"1000\"/></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr><c:externalData r:id=\"rId1\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>", title.is_empty() as u8);

@@ -331,7 +331,7 @@ impl In {
                     let mut runs = vec![];
                     if let Some(b) = k.get("text:note-body") { for (i, p) in b.els().enumerate() { if i > 0 { runs.push(Run { br: Some("line".into()), ..Default::default() }); } self.inline(p, &Run::default(), &mut runs); } }
                     let id = format!("n{}", self.d.notes.len() + 1);
-                    self.d.notes.insert(id.clone(), Note { kind: k.at("text:note-class").unwrap_or("footnote").into(), runs });
+                    self.d.notes.insert(id.clone(), Note { kind: k.at("text:note-class").unwrap_or("footnote").into(), style: None, nh: false, runs });
                     out.push(Run { note: Some(id), ..Default::default() });
                 }
                 "draw:frame" => {

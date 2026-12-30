@@ -119,7 +119,7 @@ mod tests {
             Style { id: "Normal".into(), name: "Normal".into(), font: Some("Calibri".into()), size: Some(11.0), sa: Some(8.0), ..Default::default() },
             Style { id: "Heading1".into(), name: "heading 1".into(), size: Some(20.0), color: Some("#14624f".into()), ol: Some(0), ..Default::default() }], ..Default::default() };
         d.objs.insert("o1".into(), Obj { kind: "image".into(), w: 100.0, h: 50.0, wrap: "inline".into(), alt: "Dot".into(), src: png.into(), ..Default::default() });
-        d.notes.insert("f1".into(), Note { kind: "footnote".into(), runs: vec![t("See the ledger.")] });
+        d.notes.insert("f1".into(), Note { kind: "footnote".into(), runs: vec![t("See the ledger.")], ..Default::default() });
         let c = |s: &str| Cell { blocks: vec![Block::P(Para { runs: vec![t(s)], ..Default::default() })], ..Default::default() };
         d.blocks = vec![
             Block::P(Para { style: Some("Heading1".into()), runs: vec![t("Survey")], ..Default::default() }),

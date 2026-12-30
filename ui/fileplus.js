@@ -1,7 +1,7 @@
 // The File screen's larger jobs: file kinds, passwords, earlier versions, inspection, printing.
 import { D, el } from './model.js';
 import { E, commit } from './editor.js';
-import { V, printMode, layout, sections, sect } from './layout.js';
+import { V, printMode, layout, sections, sect, setPage } from './layout.js';
 import { dialog, toast, ask, icon } from './ui.js';
 import * as O from './ops.js';
 
@@ -46,8 +46,8 @@ export function findings() {
     ['Author and other properties', props.length, () => { for (const k of props) m[k] = ''; }],
     ['Hidden text', n('[data-hide]'), () => { for (const e of E.body.querySelectorAll('[data-hide]')) e.remove(); }],
     ['Headers and footers', side ? 1 : 0, () => { for (let i = 0; i < sections().length; i++) { const s = sect(i); for (const k of ['hdr', 'ftr', 'hdr1', 'ftr1', 'hdr2', 'ftr2']) s[k] = []; } }],
-    ['Watermark', d.page.watermark || d.page.wmpic ? 1 : 0, () => { d.page = { ...d.page, watermark: null, wmpic: null }; }],
-    ['Bookmarks', n('.bm'), () => { for (const e of E.body.querySelectorAll('.bm')) e.remove(); }],
+    ['Watermark', sections().some((s) => s.page.watermark || s.page.wmpic) ? 1 : 0, () => setPage({ watermark: null, wmst: null, wmpic: null }, true)],
+    ['Bookmarks', n('.bm[data-bm]:not([data-bm^=_])'), () => { for (const e of E.body.querySelectorAll('.bm:not([data-bm^=_], [data-be^=_])')) e.remove(); }],
     ['Mailing list kept in the file', d.extra?.merge?.rows?.length || 0, () => { d.extra = { ...d.extra, merge: undefined }; }],
   ];
 }

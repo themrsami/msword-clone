@@ -1,6 +1,6 @@
 // Operations on tables, notes, contents lists, citations, comments, changes and merges.
 import { describe } from './review.js';
-import { D, el, J, clean, PT, hooks, pageText, renderBlocks, renderP, renderTable, renderRun, dress, dressP, dressTable, dressCell, setCols, getCols, placeObject, readBlocks, readP, settle, styleOf, textOf, roman, renumber, FMT } from './model.js';
+import { D, el, J, clean, PT, hooks, pageText, renderBlocks, renderP, renderTable, markRow, renderRun, dress, dressP, dressTable, dressCell, setCols, getCols, placeObject, readBlocks, readP, settle, styleOf, textOf, roman, renumber, FMT } from './model.js';
 import { E, getSel, setSel, pickCells, commit, insertRuns, insertBlocks, insertText, plen, ptext, paras, paraOf, eachRun, runAt, rangeOf, removeSpan, mark, tidy, formatPara, reveal } from './editor.js';
 import { V, pageOf, geo, layout } from './layout.js';
 
@@ -257,6 +257,7 @@ export function setObject(id, patch, quiet) {
   const was = D.doc.objs[id], now = { ...was, ...patch };
   // A copy kept from Word is right only until the object changes here.
   if (now.data?.raw && was.kind !== 'kept' && (patch.data || (/^(shape|textbox|art|group)$/.test(was.kind) && ['w', 'h', 'rot', 'fh', 'fv'].some((k) => k in patch)))) { const { raw, view, ...d } = now.data; now.data = d; }
+  if (now.wrap === 'both' && 'x' in patch) now.ax = null; if (now.wrap === 'both' && 'y' in patch) now.ay = null;
   D.doc.objs[id] = now;
   for (const e of document.querySelectorAll(`#stack [data-o="${CSS.escape(id)}"]`)) placeObject(e, D.doc.objs[id]);
   if (!quiet) commit();
@@ -279,7 +280,7 @@ export function syncNotes() {
     const no = noteNo(note.kind, ++n[note.kind]);
     if (r.textContent !== no) r.textContent = no;
     let p = have.get(id);
-    if (!p) { p = renderP({ sa: 2, sb: 0, lh: 1, runs: note.runs }); p.dataset.note = id; }
+    if (!p) { const nh = note.nh ? { nh: true } : {}, st = note.style && D.doc.styles.find((s) => s.id === note.style); p = renderP(st ? { style: st.id, ...nh, runs: note.runs } : { sa: 2, sb: 0, lh: 1, ...nh, runs: note.runs }); p.dataset.note = id; if (st) { p.dataset.styled = 1; p.style.setProperty('--np', `${(st.sa || 0) + (st.sb || 0)}pt`); for (const b of p.querySelectorAll('br.np')) b.after(el('span', { className: 'lead npg', contentEditable: 'false' })); } }
     p.dataset.no = no; have.delete(id);
     order[note.kind].push(p);
   }
@@ -324,16 +325,18 @@ function generate(gen, build, insertNew) {
     if (p.dataset?.note) p = bodyParas().pop();
     if (p.nodeName === 'P' && !plen(p)) first = p; else { first = renderP({ runs: [] }); p.after(first); }
   }
-  const marker = document.createComment('');
+  const marker = document.createComment(''), sec = old.map((p) => J(p, 'p').sec).find(Boolean); // the list may end in the paragraph that ends its section
   first.before(marker);
   old.forEach((p) => p.remove()); if (first.isConnected) first.remove();
   let next = marker.nextElementSibling;
-  if (next?.nodeName !== 'P') { next = renderP({ runs: [] }); marker.after(next); }
+  if (next?.nodeName !== 'P' && !sec) { next = renderP({ runs: [] }); marker.after(next); }
   // Page numbers are only right once the list itself takes up its room.
   for (let pass = 0; pass < 2; pass++) {
     const ps = build().map((p) => renderP({ ...p, gen })); // measured with the last version still in place
     while (marker.nextSibling?.dataset?.gen === gen) marker.nextSibling.remove();
+    if (sec) dressP(ps[ps.length - 1], { ...J(ps[ps.length - 1], 'p'), sec });
     marker.after(...ps); layout();
+    if (sec) next = ps[ps.length - 1];
   }
   marker.remove();
   setSel({ p: next, o: 0 });
@@ -344,15 +347,19 @@ const line = (text, page, lvl = 0, to = null, o = {}) => ({ sa: 3, sb: 0, il: lv
 /** Looks for a contents list: how each level is set, the title above it, and what fills the gap. */
 export const TOCS = { classic: { n: 'Classic', ld: 'dot' }, formal: { n: 'Formal', ld: 'dot', f: (l) => (l ? {} : { run: { b: true, caps: true }, sb: 6 }) }, modern: { n: 'Modern', ld: 'line', f: (l) => (l ? {} : { run: { b: true, color: '#185abd' }, sb: 8, bd: 'b', bdc: '#185abd', bdw: 0.75 }) }, simple: { n: 'Simple', ld: 'none', f: (l) => ({ il: l * 10 || null }) }, distinct: { n: 'Distinctive', ld: 'dash', f: (l) => (l ? { run: { i: true } } : { run: { b: true, size: 12 }, sb: 6 }) } };
 const say = (t) => ({ sa: 3, sb: 0, runs: [{ t, i: true }] });
+/** The look of a line of a list Word made, so that a new one matches it. */
+const wordLook = (gen, id) => { const p = [...E.body.querySelectorAll(`p[data-gen="${gen}"][data-tabs]`)].find((x) => x.dataset.s === id); if (!p) return null; const { gen: _, sec, pb, pm, pc, ctl, ...d } = J(p, 'p'); return d; };
+const wordLine = (d, text, page, to) => ({ ...d, runs: [{ t: `${text}${page === '' ? '' : `\t${page}`}`, href: `#${to}`, u: 'none' }] });
 export function toc(insertNew) {
   const depth = X().tocDepth || 3;
 const look = TOCS[X().tocLook] || TOCS.classic, title = X().tocTitle;
   E.body.dataset.ld = look.ld;
-  return generate('toc', () => { const h = headings().filter((x) => x.lvl < depth), l = h.map((x) => { const { run, ...o } = look.f?.(x.lvl) || {}; return line((x.p.dataset.mk ? x.p.dataset.mk + ' ' : '') + x.text, X().tocNums === false ? '' : pageText(pageOf(x.p)), x.lvl, markPlace(x.p), { ...o, run }); }); return h.length ? [...(title ? [{ sa: 6, sb: 0, runs: [{ t: title, b: true, size: 16, color: styleOf('Heading1').color }] }] : []), ...l] : [say('Give your headings a heading style and they will be listed here.')]; }, insertNew);
+  const word = Array.from({ length: 9 }, (_, i) => wordLook('toc', `TOC${i + 1}`)), any = word.find(Boolean);
+  return generate('toc', () => { const h = headings().filter((x) => x.lvl < depth), l = h.map((x) => { const w = word[x.lvl] || (any && { ...any, style: `TOC${x.lvl + 1}` }); if (w) return wordLine(w, `${x.p.dataset.mk ? `${x.p.dataset.mk}\t` : ''}${x.text}`, X().tocNums === false ? '' : pageText(pageOf(x.p)), markPlace(x.p)); const { run, ...o } = look.f?.(x.lvl) || {}; return line((x.p.dataset.mk ? x.p.dataset.mk + ' ' : '') + x.text, X().tocNums === false ? '' : pageText(pageOf(x.p)), x.lvl, markPlace(x.p), { ...o, run }); }); return h.length ? [...(title ? [{ sa: 6, sb: 0, runs: [{ t: title, b: true, size: 16, color: styleOf('Heading1').color }] }] : []), ...l] : [say('Give your headings a heading style and they will be listed here.')]; }, insertNew);
 }
 /** One list for each caption label, as in Word. */
 export function figures(insertNew, label) {
-  const one = (l, fresh) => generate(l === 'Figure' ? 'tof' : `tof:${l}`, () => { const c = captions(l); return c.length ? c.map((x) => line(x.text, pageText(pageOf(x.p)), 0, markPlace(x.p))) : [say(`Captions labelled ${l} will be listed here.`)]; }, fresh);
+  const one = (l, fresh) => { const gen = l === 'Figure' ? 'tof' : `tof:${l}`, w = wordLook(gen, 'TableofFigures'); return generate(gen, () => { const c = captions(l); return c.length ? c.map((x) => w ? wordLine(w, x.text, pageText(pageOf(x.p)), markPlace(x.p)) : line(x.text, pageText(pageOf(x.p)), 0, markPlace(x.p))) : [say(`Captions labelled ${l} will be listed here.`)]; }, fresh); };
   if (label) return one(label, insertNew);
   const have = [...new Set([...E.body.querySelectorAll('p[data-gen^=tof]')].map((p) => p.dataset.gen.slice(4) || 'Figure'))];
   return have.map((l) => one(l, false)).length > 0;
@@ -413,11 +420,21 @@ function entry(s, i) {
 }
 export const bibliography = (n) => generate('bib', () => { const l = [...(X().sources || [])]; if (!NUMBERED.test(X().cite || 'APA')) l.sort((a, b) => String(a.author || a.title).localeCompare(b.author || b.title)); return l.length ? l.map((s, i) => ({ il: 36, fi: -36, sa: 6, runs: entry(s, i) })) : [say('Sources you add will be listed here.')]; }, n);
 
-export function bookmarkNames() { return [...E.body.querySelectorAll('.bm')].map((b) => b.dataset.bm); }
-export function markPlace(p) {
-  const have = p.querySelector(':scope > .bm'); if (have) return have.dataset.bm;
-  let i = 1; const all = bookmarkNames(); while (all.includes(`Ref${i}`)) i++;
-  p.prepend(renderRun({ bm: `Ref${i}` })); return `Ref${i}`;
+export function bookmarkNames(all) { return [...E.body.querySelectorAll('.bm[data-bm]')].map((b) => b.dataset.bm).filter((n) => all || n[0] !== '_'); }
+/** What a reference to a bookmark says: the words it covers, or the number of its paragraph. Null when the place is gone. */
+function placeText(c, name) {
+  const b = E.body.querySelector(`.bm[data-bm="${CSS.escape(name)}"]`), p = b?.closest('p'); if (!p) return null;
+  if (/\\[rnw]\b/.test(c)) return (p.dataset.mk || '0').replace(/\.$/, '');
+  if (c.includes('fs-label')) return p.textContent.match(/^\s*(\S+\s+\d+)/)?.[1] || p.textContent.trim();
+  const z = E.body.querySelector(`.bm[data-be="${CSS.escape(name)}"]`); if (!z || !(b.compareDocumentPosition(z) & 4)) return p.textContent.trim();
+  const r = document.createRange(); r.setStartAfter(b); r.setEndBefore(z); const f = r.cloneContents(); f.querySelectorAll('[data-del],[data-hide]').forEach((x) => x.remove()); return f.textContent.trim() || p.textContent.trim();
+}
+export function markPlace(p, own) {
+  if (own) { const b = [...p.querySelectorAll(':scope > .bm[data-bm]')].find((x) => x.dataset.bm[0] !== '_'); if (b) return b.dataset.bm; let k = 1; const l = bookmarkNames(true); while (l.includes(`Ref${k}`)) k++; p.prepend(renderRun({ bm: `Ref${k}` })); return `Ref${k}`; }
+  // Word throws away the places its contents list points to when it makes the list again, so named places are left alone.
+  const have = [...p.querySelectorAll(':scope > .bm[data-bm]')].find((b) => /^_Toc\d/.test(b.dataset.bm)); if (have) return have.dataset.bm;
+  let i = 1; const all = bookmarkNames(true), n = () => `_Toc${900000000 + i}`; while (all.includes(n())) i++;
+  p.prepend(renderRun({ bm: n() })); return n();
 }
 
 let ctxRow = null;
@@ -451,7 +468,9 @@ export function fieldText(c, at) {
     case 'SECTIONPAGES': { const l = hooks.secPages?.(sec()); return String(l || 1); }
     case 'PAGE': { const n = NUMS[/\\\*\s*(\w+)/.exec(rest)?.[1]]; const q = hooks.pageNo?.(at ? pageOf(at) : 1); return n && q ? FMT[n](q.no) : at ? pageText(pageOf(at)) : '1'; }
     case 'STYLEREF': { const s = D.doc.styles.find((x) => x.name.toLowerCase() === a.toLowerCase() || x.id === a); if (!s) return null; const l = bodyParas(), up = at?.closest?.('p') || at, i = l.indexOf(up), is = (p) => p.dataset.s === s.id && p.textContent.trim(); const p = (i < 0 ? null : l.slice(0, i + 1).reverse().find(is)) || l.slice(Math.max(0, i)).find(is); return p ? p.textContent.trim() : '(no text in that style)'; }
-    case 'REF': case 'PAGEREF': { const p = E.body.querySelector(`.bm[data-bm="${CSS.escape(a)}"]`)?.closest('p'); return !p ? '(missing reference)' : k.toUpperCase() === 'PAGEREF' ? pageText(pageOf(p)) : p.textContent.trim(); }
+    case 'REF': return placeText(c, a) ?? '(missing reference)';
+    case 'PAGEREF': { const p = E.body.querySelector(`.bm[data-bm="${CSS.escape(a)}"]`)?.closest('p'); return p ? pageText(pageOf(p)) : '(missing reference)'; }
+    case 'IF': { let known = true; const m = /^\s*("[^"]*"|\S+)\s*(<>|<=|>=|=|<|>)\s*("[^"]*"|\S+)\s+"([^"]*)"(?:\s+"([^"]*)")?/.exec(rest.replace(/\x13([^\x13\x15]*)\x15/g, (_, q) => { const v = fieldText(q, at); if (v == null) known = false; return ` ${v} `; })); if (!m || !known) return null; const v = (s) => s.replace(/^"|"$/g, ''), [a1, b1] = [v(m[1]), v(m[3])], num = a1 !== '' && b1 !== '' && !isNaN(a1) && !isNaN(b1), [x, y] = num ? [+a1, +b1] : [a1.toLowerCase(), b1.toLowerCase()]; return { '=': x === y, '<>': x !== y, '<': x < y, '>': x > y, '<=': x <= y, '>=': x >= y }[m[2]] ? m[4] : m[5] || ''; }
     default: return k[0] === '=' ? calc(c, el('td')) : null;
   }
 }
@@ -472,16 +491,17 @@ export function refresh(e = E.body, page) {
   for (const f of all) { const [k, a] = f.dataset.f.split(' '); if (k === 'PAGE' && !page) at.set(f, pageOf(f)); else if (k === 'PAGEREF' && marks[a]) at.set(f, pageOf(marks[a])); }
   for (const f of all) {
     const c = f.dataset.f, [k, a] = c.split(' ');
+    if (page && /^(STYLEREF|SECTION|SECTIONPAGES|NUMPAGES)$/.test(k)) continue; // the page itself works these out
     let t;
     if (k === 'PAGE' && /\\\*\s*(roman|alphabetic|arabic)/i.test(c)) { const q = hooks.pageNo?.(page || at.get(f)); t = q ? FMT[NUMS[/\\\*\s*(\w+)/.exec(c)[1]] || 'decimal'](q.no) : '1'; } else if (k === 'SEQ') t = String((seq[a] = (seq[a] || 0) + 1));
     else if (k === 'PAGE') t = pageText(page || at.get(f));
     else if (/^(TIME|TITLE|AUTHOR|SUBJECT|KEYWORDS|FILENAME|NUMPAGES|NUMWORDS|NUMCHARS|SECTION|SECTIONPAGES|STYLEREF)$/.test(k)) t = fieldText(c, f.closest('p')) ?? (f.dataset.t || '');
     else if (k[0] === '=') t = calc(c, f.closest('td'));
     else if (k === 'DATE') t = fieldText(c);
+    else if (k === 'IF') t = fieldText(c, f) ?? (f.dataset.t || '');
     else if (k === 'REF' || k === 'PAGEREF') {
       const b = E.body.querySelector(`.bm[data-bm="${CSS.escape(a)}"]`), p = b?.closest('p');
-      if (!p) t = '(missing reference)'; else if (k === 'PAGEREF') t = pageText(at.get(f) ?? pageOf(p));
-      else t = c.includes('fs-label') ? p.textContent.match(/^\s*(\S+\s+\d+)/)?.[1] || p.textContent.trim() : (p.dataset.mk ? '' : '') + p.textContent.trim();
+      if (!p) t = a[0] === '_' && f.dataset.t ? f.dataset.t : '(missing reference)'; else if (k === 'PAGEREF') t = pageText(at.get(f) ?? pageOf(p)); else t = placeText(c, a);
     } else t = hooks.field(c, f.dataset.t || '');
     if (!['MERGEFIELD', 'IFX', 'XE', 'TA'].includes(k) && f.dataset.t !== t) f.dataset.t = t;
     if (f.textContent !== t) { f.textContent = t; changed = true; }
@@ -507,30 +527,49 @@ export function dropComment(id) {
   commit();
 }
 export function changes() {
-  const out = [];
-  for (const e of E.body.querySelectorAll('[data-ins],[data-del]')) {
-    const r = J(e, 'r'), kind = r.del ? 'del' : 'ins', m = r.del || r.ins, l = out[out.length - 1];
-    if (l && l.kind === kind && l.a === m.a && l.els[l.els.length - 1].nextSibling === e) { l.els.push(e); l.t += e.textContent; } else out.push({ kind, mv: !!m.mv, a: m.a, d: m.d, els: [e], t: e.textContent });
+  const out = [], open = {}, last = {};
+  // Text added by one person and deleted by another is in both lists.
+  const put = (kind, m, e, t) => { const c = open[kind]; if (c && c.a === m.a && !!c.mv === !!m.mv && (last[kind] === e || last[kind]?.contains?.(e) && last[kind].nodeName === 'TR')) { c.els.push(e); if (last[kind].nodeName !== 'TR') c.t += t; } else out.push(open[kind] = { kind, mv: !!m.mv, a: m.a, d: m.d, els: [e], t }); };
+  const step = (e) => { let n = e.nextSibling; while (n?.classList?.contains('bm') || n?.nodeName === 'BR' && n.classList.contains('ph')) n = n.nextSibling; return n || e.closest('p'); };
+  for (const e of E.body.querySelectorAll('[data-ins],[data-del],tr[data-tr],p[data-pm]')) {
+    if (e.nodeName === 'TR') { const m = JSON.parse(e.dataset.tr); for (const k of ['ins', 'del']) if (m[k]) { put(k, m[k], e, e.textContent); last[k] = e; } continue; }
+    if (e.nodeName === 'P') continue;
+    const r = J(e, 'r'), p = e.closest('p'), pm = p.dataset.pm && J(p, 'p').pm;
+    for (const k of ['ins', 'del']) if (r[k]) { put(k, r[k], e, e.textContent); if (last[k]?.nodeName !== 'TR' || !last[k].contains(e)) last[k] = step(e); if (pm?.[k] && step(e) === p && pm[k].a === r[k].a) open[k].els.push(p); }
   }
+  for (const p of E.body.querySelectorAll('p[data-pm]')) for (const [kind, m] of Object.entries(J(p, 'p').pm)) if (!out.some((c) => c.kind === kind && c.els.some((e) => e === p || e.nodeName === 'TR' && e.contains(p)))) out.push({ kind, mv: !!m.mv, a: m.a, d: m.d, els: [p], t: '¶' });
   for (const e of E.body.querySelectorAll('[data-fc]')) { const r = J(e, 'r'), l = out[out.length - 1], t = describe(r, r.fc.was); if (r.ins || r.del) continue; if (l?.kind === 'fmt' && l.t === t && l.els[l.els.length - 1].nextSibling === e) l.els.push(e); else out.push({ kind: 'fmt', a: r.fc.a, d: r.fc.d, els: [e], t }); }
   for (const p of E.body.querySelectorAll('p[data-pc]')) { const d = J(p, 'p'); out.push({ kind: 'para', a: d.pc.a, d: d.pc.d, els: [p], t: describe(d, d.pc.was) }); }
   return out.sort((a, b) => { const c = a.els[0].compareDocumentPosition(b.els[0]); return c & 4 ? -1 : c & 2 ? 1 : 0; });
 }
 export function resolve(list, accept, silent) {
-  const ps = new Set();
+  const ps = new Set(), join = new Set();
+  // Both ends of a move go together.
+  if (list.some((c) => c.mv)) { const all = changes().filter((c) => c.mv), t = (c) => c.t.trim(); list = [...list]; for (const c of [...list]) if (c.mv && !list.some((x) => x !== c && x.mv && x.kind !== c.kind && t(x) === t(c))) { const o = all.find((x) => x.kind !== c.kind && x.a === c.a && t(x) === t(c)); if (o) list.push(o); } }
   for (const c of list) for (const e of c.els) {
     if (!e.isConnected) continue;
+    const gone = (c.kind === 'del') === accept;
+    if (e.nodeName === 'TR') { if (gone) { const t = e.closest('table'); e.remove(); if (!t.rows.length) t.remove(); } else { const m = JSON.parse(e.dataset.tr); delete m[c.kind]; markRow(e, m); for (const p of e.querySelectorAll('p[data-pm]')) unmark(p, c.kind); } continue; }
+    if (e.nodeName === 'P' && c.kind !== 'para') { if (gone) join.add(e); unmark(e, c.kind); ps.add(e); continue; }
     const p = e.closest('p'), r = J(e, 'r'); ps.add(p);
     if (c.kind === 'para') { const { pc, ...d } = J(p, 'p'); dressP(p, accept ? d : { ...pc.was, ...(d.sec ? { sec: d.sec } : {}), ...(d.gen ? { gen: d.gen } : {}) }); continue; }
-    if (c.kind === 'fmt') { const { fc, ins, del, cm, cc, obj, note, f, bm, br, ...look } = r; const css = e.classList.contains('obj') && e.style.cssText; dress(e, { ...(accept ? look : fc.was), ins, del, cm, cc, obj, note, f, bm, br }); if (css) e.style.cssText = css; continue; }
-    if ((r.del && accept) || (r.ins && !accept && !r.del) || (r.ins && r.del)) e.remove();
-    else { const css = e.classList.contains('obj') && e.style.cssText; dress(e, { ...r, ins: null, del: null }); if (css) e.style.cssText = css; }
+    if (c.kind === 'fmt') { const { fc, ins, del, cm, cc, obj, note, f, bm, be, ruby, br, ...look } = r; const css = e.classList.contains('obj') && e.style.cssText; dress(e, { ...(accept ? look : fc.was), ins, del, cm, cc, obj, note, f, bm, be, ruby, br }); if (css) e.style.cssText = css; continue; }
+    if (gone) e.remove();
+    else { const css = e.classList.contains('obj') && e.style.cssText; dress(e, { ...r, [c.kind]: null }); if (css) e.style.cssText = css; }
   }
   const s = getSel();
+  // A paragraph whose end goes runs on into the next one; with nothing left in it, it goes altogether.
+  for (const p of join) {
+    if (!p.isConnected) continue; const q = p.nextElementSibling, bare = !p.textContent.trim() && !p.querySelector('.obj,.math,.noteref');
+    if (q?.nodeName !== 'P' || q.dataset.note) { if (bare && p.previousElementSibling?.nodeName === 'P' && !p.dataset.sec) p.remove(); continue; }
+    for (const b of p.querySelectorAll(':scope > br.ph')) b.remove();
+    q.prepend(...p.childNodes); p.remove(); ps.add(q);
+  }
   ps.forEach((p) => p.isConnected && tidy(p));
   if (s.a.p.isConnected) setSel({ p: s.a.p, o: Math.min(s.a.o, plen(s.a.p)) });
   if (!silent) commit();
 }
+function unmark(p, kind) { const { pm, ...d } = J(p, 'p'); if (!pm?.[kind]) return; const { [kind]: _, ...left } = pm; dressP(p, Object.keys(left).length ? { ...d, pm: left } : d); }
 
 /* ---------- compare ---------- */
 
@@ -555,7 +594,7 @@ export function compare(old, now, who) {
   const flush = () => {
     while (gone.length && come.length && gone[0].k === 'p' && come[0].k === 'p') {
       const x = gone.shift(), y = come.shift(), a = words(x), b = words(y), w = lcs(a, b, (p, q) => (p.t || JSON.stringify(p)) === (q.t || JSON.stringify(q)));
-      out.push({ ...y, runs: (w || []).map(([k, i, j]) => (k === '=' ? b[j] : k === '+' ? { ...b[j], ins: m } : { ...a[i], obj: null, note: null, t: a[i].t || '', del: m })).filter((r) => r.t || r.br || r.obj || r.note || r.math || r.bm) });
+      out.push({ ...y, runs: (w || []).map(([k, i, j]) => (k === '=' ? b[j] : k === '+' ? { ...b[j], ins: m } : { ...a[i], obj: null, note: null, t: a[i].t || '', del: m })).filter((r) => r.t || r.br || r.obj || r.note || r.math || r.bm || r.be || r.ruby) });
     }
     out.push(...gone.splice(0).map((b) => flag(b, 'del')), ...come.splice(0).map((b) => flag(b, 'ins')));
   };
@@ -578,7 +617,7 @@ export function readDoc() {
   hooks.flush?.();
   const d = D.doc;
   const notes = {};
-  for (const p of notesBox()?.children || []) notes[p.dataset.note] = { kind: d.notes[p.dataset.note]?.kind || 'footnote', runs: readP(p).runs };
+  for (const p of notesBox()?.children || []) notes[p.dataset.note] = { kind: d.notes[p.dataset.note]?.kind || 'footnote', ...(d.notes[p.dataset.note]?.style ? { style: d.notes[p.dataset.note].style } : {}), ...(d.notes[p.dataset.note]?.nh ? { nh: true } : {}), runs: readP(p).runs };
   Object.assign(d.notes, notes);
   const used = new Set([...document.querySelectorAll('#stack [data-o]')].map((e) => e.dataset.o));
   const SIDES = ['hdr', 'ftr', 'hdr1', 'ftr1', 'hdr2', 'ftr2'], walk = (b) => (b.k === 'table' ? b.rows.flat().forEach((c) => c.blocks.forEach(walk)) : (b.runs || []).forEach((r) => r.obj && used.add(r.obj))), margins = {};

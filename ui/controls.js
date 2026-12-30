@@ -1,5 +1,5 @@
 // Content controls: the fields of a form. Each stretch of text in one carries `cc` with its kind, title and choices.
-import { D, el, J, dress, dressP, renderRun, settle } from './model.js';
+import { D, el, J, hooks, dress, dressP, renderRun, settle } from './model.js';
 import { E, on, commit, getSel, setSel, insertRuns, runAt, PROMPT } from './editor.js';
 import { V, onLayout, layout } from './layout.js';
 import { dialog, menu, toast } from './ui.js';
@@ -52,16 +52,26 @@ function show() {
   here = l.length ? c.i : null; tag.hidden = !here; if (!here) return;
   l.forEach((n) => n.classList.add('cchere'));
   const name = c.title || KINDS.find(([k]) => k === c.t)?.[1] || 'Content', pick = ['drop', 'combo', 'date'].includes(c.t);
-  tag.replaceChildren(el('span', { textContent: name }), ...(pick ? [el('button', { type: 'button', className: 'caret', 'aria-label': c.t === 'date' ? 'Choose a date' : 'Choose an item', onmousedown: (e) => e.preventDefault(), onclick: (e) => choose(e.currentTarget) })] : []), el('button', { type: 'button', textContent: 'Edit', 'aria-label': 'Content control settings', onmousedown: (e) => e.preventDefault(), onclick: () => settings(here) }));
+  tag.replaceChildren(el('span', { textContent: name }), ...(pick ? [el('button', { type: 'button', className: 'caret', 'aria-label': c.t === 'date' ? 'Choose a date' : 'Choose an item', onmousedown: (e) => e.preventDefault(), onclick: (e) => (c.lock?.includes('ontent') ? toast('This field is locked.') : choose(e.currentTarget)) })] : []), el('button', { type: 'button', textContent: 'Edit', 'aria-label': 'Content control settings', onmousedown: (e) => e.preventDefault(), onclick: () => settings(here) }));
   const r = l[0].getClientRects()[0], b = tag.parentNode.getBoundingClientRect(); if (!r) return void (tag.hidden = true);
   tag.style.left = `${(r.left - b.left) / V.zoom}px`; tag.style.top = `${(r.top - b.top) / V.zoom - 23}px`;
 }
+/** Fields linked to the same stored value say the same thing: the one being typed in tells the others. */
+hooks.link = () => {
+  if (!here || E.root !== E.body) return; const l = parts(here), c = l.length && data(l[0]); if (!c?.bind) return;
+  const t = l.map((n) => n.textContent).join('');
+  for (const i of new Set([...E.body.querySelectorAll('[data-cci]')].filter((n) => +n.dataset.cci !== here && data(n).bind === c.bind).map((n) => +n.dataset.cci))) {
+    const q = parts(i); if (q.map((n) => n.textContent).join('') === t) continue;
+    const r = J(q[0], 'r'), n = renderRun({ ...r, t, cc: { ...r.cc, ph: c.ph } }), p = q[0].closest('p'); q[0].before(n); q.forEach((x) => x.remove()); settle(p);
+  }
+};
+hooks.barred = () => toast('This field is locked. Its text can\'t be changed.');
 export function initControls() {
   tag = el('div', { id: 'cctag', hidden: true }); document.getElementById('stack').append(tag);
   on('select', () => { const s = getSel(), c = s.empty && runAt({ p: s.start.p, o: Math.max(s.start.o, 1) }).cc; if (c?.ph && !E.locked && c.i !== here) { const q = span(c.i); if (q) setSel(...q); } show(); });
   onLayout(show);
   document.getElementById('stack').addEventListener('click', (e) => {
-    const n = e.target.closest?.('[data-cct=check]'); if (!n || E.locked || !E.root.contains(n)) return;
+    const n = e.target.closest?.('[data-cct=check]'); if (!n || n.dataset.lock || E.locked || !E.root.contains(n)) return;
     const c = data(n), yes = !c.on; put(c.i, yes ? ON : OFF, { on: yes });
   });
 }

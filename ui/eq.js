@@ -39,13 +39,14 @@ export function parse(src) {
     if (m === 'left') { const l = mark(), r = row(); if (!src.startsWith('\\right', i)) bad(); i += 6; return [node('fence', [r], { l, r: mark() })]; }
     if (m === 'matrix' || m === 'array' || m === 'eqalign') { const [a, w] = table(); return [node(m, a, { w })]; }
     if (ACC[m]) return [node('acc', [arg()], { c: m })];
+    if (/^(int|iint|oint)$/.test(m)) { sp(); const l = leaf(OPS[m]); if (src.startsWith('\\limits', i)) { i += 7; l.lim = true; } return [l]; }
     if (OPS[m]) return [leaf(OPS[m])]; if (SYM[m]) return [leaf(SYM[m])]; if (FUN.includes(m)) return [word(m, true)]; return bad();
   };
   const r = row(); if (i < src.length) bad(); return r;
 }
 const mk = (c) => (!c ? '.' : '{}'.includes(c) ? `\\${c}` : c);
 const tex = (r) => (r ? r.n.map((x) => {
-  if (!x.k) return x.f ? `\\${x.t} ` : x.m === 'mtext' ? `\\text{${x.t.replace(/[{}\\]/g, '')}}` : NAME[x.t] ? `\\${NAME[x.t]} ` : x.t === '−' ? '-' : '{}&\\_^'.includes(x.t) ? `\\${x.t}` : x.t;
+  if (!x.k) return x.f ? `\\${x.t} ` : x.m === 'mtext' ? `\\text{${x.t.replace(/[{}\\]/g, '')}}` : NAME[x.t] ? `\\${NAME[x.t]} ${x.lim ? '\\limits ' : ''}` : x.t === '−' ? '-' : '{}&\\_^'.includes(x.t) ? `\\${x.t}` : x.t;
   const g = (q) => `{${tex(q)}}`, a = x.a;
   return x.k === 'frac' ? `\\${x.full ? 'd' : ''}frac${g(a[0])}${g(a[1])}` : x.k === 'root' ? `\\sqrt${a[1] ? `[${tex(a[1])}]` : ''}${g(a[0])}` : x.k === 'acc' ? `\\${x.c}${g(a[0])}` : x.k === 'fence' ? `\\left${mk(x.l)}${tex(a[0])}\\right${mk(x.r)}`
     : x.k === 'script' ? `${a[0].n.length === 1 && !a[0].n[0].k ? tex(a[0]).trim() : g(a[0])}${a[1] ? `_${g(a[1])}` : ''}${a[2] ? `^${g(a[2])}` : ''}` : `\\${x.k}{${Array.from({ length: a.length / x.w }, (_, y) => a.slice(y * x.w, (y + 1) * x.w).map(tex).join('&')).join('\\\\')}}`;
@@ -60,7 +61,7 @@ function one(x) {
     : x.k === 'fence' ? m('mrow', [x.l ? m('mo', [x.l], { form: 'prefix', stretchy: 'true' }) : '', draw(a[0]), x.r ? m('mo', [x.r], { form: 'postfix', stretchy: 'true' }) : '']) : x.k === 'script' ? script(x) : grid(x);
   x.e = e; e.eqNode = x; return e;
 }
-const script = ({ a: [b, s, p] }) => { const f = b.n.length === 1 && b.n[0], over = f && (f.t === '∑' || f.t === '∏' || f.t === 'lim' || f.t === 'max' || f.t === 'min'), n = over ? ['munder', 'mover', 'munderover'] : ['msub', 'msup', 'msubsup']; return m(s && p ? n[2] : s ? n[0] : p ? n[1] : 'mrow', [b, s, p].filter(Boolean).map((q) => (q === b && f && BIG.includes(f.t) ? Object.assign(one(f), { eqRow: b }) : draw(q)))); };
+const script = ({ a: [b, s, p] }) => { const f = b.n.length === 1 && b.n[0], over = f && (f.lim || f.t === '∑' || f.t === '∏' || f.t === 'lim' || f.t === 'max' || f.t === 'min'), n = over ? ['munder', 'mover', 'munderover'] : ['msub', 'msup', 'msubsup']; return m(s && p ? n[2] : s ? n[0] : p ? n[1] : 'mrow', [b, s, p].filter(Boolean).map((q) => (q === b && f && BIG.includes(f.t) ? Object.assign(one(f), { eqRow: b }) : draw(q)))); };
 const grid = (x) => { const t = m('mtable', Array.from({ length: x.a.length / x.w }, (_, y) => m('mtr', x.a.slice(y * x.w, (y + 1) * x.w).map((c) => m('mtd', [draw(c)])))), x.k === 'eqalign' ? { class: 'lines' } : {}); return x.k === 'matrix' ? m('mrow', [m('mo', ['[']), t, m('mo', [']'])]) : t; };
 /** A picture of an equation for the galleries. */
 export const face = (t, big) => { const e = el('span', { className: `face eqf${big ? ' wide' : ''}` }); e.append(m('math', [draw(parse(t))])); return e; };

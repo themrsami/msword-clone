@@ -136,7 +136,27 @@ function drawDiagram(o) {
 
 const nice = (m) => { const p = 10 ** Math.floor(Math.log10(m || 1)); return [1, 2, 2.5, 5, 10].find((s) => s * p >= m) * p; };
 const fmt = (v) => (Math.abs(v) >= 1e6 ? `${+(v / 1e6).toFixed(1)}M` : v.toLocaleString('en', { maximumFractionDigits: 2 }));
+/** Columns and lines in one chart, each on the scale it belongs to. */
+function drawMix(o) {
+  const { names, rows, mix: m, colors } = o.data, { w, h } = o, out = [], hue = names.map((_, i) => colors?.[i] || SERIES[i % 5]), F = `${m.font || 'Calibri'}, Segoe UI, sans-serif`, S = 9;
+  const text = (t, x, y, a = 'middle', turn) => { const e = svg('text', { x, y, 'font-family': F, 'font-size': S, fill: '#000000', 'text-anchor': a, ...(turn ? { transform: `rotate(-90 ${x} ${y})` } : {}) }); e.textContent = t; out.push(e); }, put = (n, at, t) => { const e = svg(n, at); if (t) { const x = svg('title'); x.textContent = t; e.append(x); } out.push(e); };
+  if (m.frame) put('rect', { x: 0.375, y: 0.375, width: w - 0.75, height: h - 0.75, fill: '#ffffff', stroke: '#404040', 'stroke-width': 0.75 });
+  const L = names.map((n) => 25 + measure(n, S, F)), sum = L.reduce((a, b) => a + b + 11, -11); let x = (w - sum) / 2;
+  names.forEach((n, i) => { const y = 14; if (m.types[i] === 'line') { put('path', { d: `M${x} ${y}h22`, stroke: hue[i], 'stroke-width': 2.25 }); put('circle', { cx: x + 11, cy: y, r: 3.6, fill: hue[i] }); } else put('rect', { x, y: y - 3.2, width: 22, height: 6.4, fill: hue[i] }); text(n, x + 23.5, y + 3.2, 'start'); x += L[i] + 11; });
+  const scale = (r) => { const a = m[r ? 'r' : 'l'] || {}, v = rows.flatMap((q) => names.map((_, k) => (m.right[k] === r ? q[k + 1] : null))).filter((q) => q != null), hi = Math.max(0, ...v), lo = Math.min(0, ...v), st = a.step || nice((((a.max ?? hi) - (a.min ?? lo)) || 1) / 4); return { t: a.title, st, hi: a.max ?? Math.ceil(hi / st - 1e-9) * st, lo: a.min ?? Math.floor(lo / st) * st }; };
+  const A = [scale(false), scale(true)], two = m.right.some(Boolean) && !!m.r, wide = (a) => Math.max(measure(fmt(a.hi), S, F), measure(fmt(a.lo), S, F)), x0 = 10 + (A[0].t ? 11 : 0) + wide(A[0]) + 8, x1 = w - (two ? 10 + (A[1].t ? 11 : 0) + wide(A[1]) + 8 : 10), y0 = 33, y1 = h - 23.5, cw = (x1 - x0) / (rows.length || 1), Y = (a, v) => y1 - ((v - a.lo) / (a.hi - a.lo || 1)) * (y1 - y0);
+  for (let v = A[0].lo; v <= A[0].hi + A[0].st / 1e3; v += A[0].st) { put('path', { d: `M${x0} ${Y(A[0], v)}H${x1}`, stroke: Math.abs(v - A[0].lo) < 1e-6 ? '#9fb2bb' : '#e1e7ea', 'stroke-width': 0.5 }); text(fmt(v), x0 - 7, Y(A[0], v) + 3.2, 'end'); }
+  if (two) for (let v = A[1].lo; v <= A[1].hi + A[1].st / 1e3; v += A[1].st) text(fmt(v), x1 + 7, Y(A[1], v) + 3.2, 'start');
+  if (A[0].t) text(A[0].t, 21, (y0 + y1) / 2, 'middle', true); if (two && A[1].t) text(A[1].t, w - 14, (y0 + y1) / 2, 'middle', true);
+  rows.forEach((r, i) => text(r[0], x0 + (i + 0.5) * cw, y1 + 14));
+  const bars = names.map((_, k) => k).filter((k) => m.types[k] !== 'line'), bw = cw / (bars.length + (m.gap ?? 150) / 100);
+  bars.forEach((k, n) => { const a = A[+m.right[k]]; rows.forEach((r, i) => { const v = r[k + 1]; if (v == null) return; const y = Y(a, v), z = Y(a, Math.max(a.lo, 0)); put('rect', { x: x0 + i * cw + (cw - bw * bars.length) / 2 + n * bw, y: Math.min(y, z), width: bw, height: Math.max(0.3, Math.abs(z - y)), fill: hue[k] }, `${r[0]}, ${names[k]}: ${fmt(v)}`); }); });
+  names.forEach((nm, k) => { if (m.types[k] !== 'line') return; const p = rows.map((r, i) => [x0 + (i + 0.5) * cw, r[k + 1] == null ? null : Y(A[+m.right[k]], r[k + 1]), r]).filter((q) => q[1] != null); if (p.length) put('path', { d: `M${p.map((q) => `${q[0]} ${q[1]}`).join('L')}`, fill: 'none', stroke: hue[k], 'stroke-width': 2.25, 'stroke-linejoin': 'round' }); for (const q of p) put('circle', { cx: q[0], cy: q[1], r: 4, fill: hue[k] }, `${q[2][0]}, ${nm}: ${fmt(q[2][k + 1])}`); });
+  names.forEach((_, k) => { const at = m.lab?.[k]; if (!at) return; const a = A[+m.right[k]]; rows.forEach((r, i) => { const v = r[k + 1]; if (v == null) return; const X = x0 + i * cw + (m.types[k] === 'line' ? cw / 2 : (cw - bw * bars.length) / 2 + (bars.indexOf(k) + 0.5) * bw), y = Y(a, v); text(fmt(v), X, at === 'inBase' ? y1 - 4 : at === 'ctr' ? (m.types[k] === 'line' ? y : (y + y1) / 2) + 3 : at === 'inEnd' ? y + 11 : at === 'b' ? y + 14 : y - 7); }); });
+  return out;
+}
 function drawChart(o) {
+  if (o.data.mix && /^(column|line)$/.test(o.data.type || 'column') && o.data.mix.types.length === o.data.names?.length && o.data.rows?.length) return drawMix(o);
   const { type = 'column', title = '', names = ['Value'], rows = [] } = o.data, { w, h } = o, out = [];
   const hue = Array.from({ length: 24 }, (_, i) => o.data.colors?.[i] || SERIES[i % 5]);
   const say = (e, t) => { const x = svg('title'); x.textContent = t; e.append(x); return e; };

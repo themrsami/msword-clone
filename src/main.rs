@@ -416,8 +416,9 @@ fn equation(tex: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn export_pdf(window: WebviewWindow, app: State<'_, App>, path: String, w: f64, h: f64, pages: u32, mixed: Option<bool>) -> Result<(), String> {
-    let p = app.check(&path)?;
+async fn export_pdf(window: WebviewWindow, app: State<'_, App>, path: String, w: f64, h: f64, pages: u32, mixed: Option<bool>, part: Option<u32>) -> Result<(), String> {
+    let mut p = app.check(&path)?;
+    if let Some(i) = part { p = pdf_part(&app, i); }
     if mixed == Some(true) { return mixed_pdf(window, p, pages).await; }
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let target = p.clone();
@@ -429,6 +430,41 @@ async fn export_pdf(window: WebviewWindow, app: State<'_, App>, path: String, w:
     tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(120)))
         .await.map_err(|e| e.to_string())?
         .map_err(|_| "Making the PDF took too long and was stopped.".to_string())?
+}
+fn pdf_part(app: &App, i: u32) -> PathBuf { app.store.dir.join(format!("part-{}-{i}.pdf", std::process::id())) }
+/// Puts the parts made one paper size at a time into one file.
+#[tauri::command]
+async fn join_pdf(app: State<'_, App>, path: String, parts: u32) -> Result<(), String> {
+    let p = app.check(&path)?;
+    let files: Vec<PathBuf> = (0..parts.min(500)).map(|i| pdf_part(&app, i)).collect();
+    let made = join_parts(&files);
+    for f in &files { let _ = std::fs::remove_file(f); }
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    std::fs::write(&p, made.ok_or("The PDF could not be put together. Try again.")?).map_err(|_| format!("Couldn't write {name}. If it is open in another program, close it there and try again."))
+}
+fn join_parts(files: &[PathBuf]) -> Option<Vec<u8>> {
+    use lopdf::{dictionary, Document, Object};
+    let mut out = Document::with_version("1.7");
+    let root = out.new_object_id();
+    let mut kids: Vec<Object> = vec![];
+    for f in files {
+        let mut d = Document::load(f).ok()?;
+        d.renumber_objects_with(out.max_id + 1);
+        out.max_id = d.max_id;
+        for (_, id) in d.get_pages() {
+            if let Ok(page) = d.get_object_mut(id).and_then(Object::as_dict_mut) { page.set("Parent", root); }
+            kids.push(id.into());
+        }
+        out.objects.extend(d.objects);
+    }
+    let n = kids.len() as i64;
+    out.objects.insert(root, dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => n }.into());
+    let cat = out.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    out.trailer.set("Root", cat);
+    out.prune_objects();
+    let mut v = vec![];
+    out.save_to(&mut v).ok()?;
+    Some(v)
 }
 /// Pages of more than one size: only the protocol call follows the size each page asks for.
 async fn mixed_pdf(window: WebviewWindow, path: PathBuf, pages: u32) -> Result<(), String> {
@@ -587,7 +623,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             open_doc, save_doc, save_text, read_csv, read_image, pick, places, drives, list_dir, make_dir, choose, recents, change_recent, get_settings, set_settings,
-            keep_version, versions, open_version, drop_versions, guard, unguard, fonts, printers, print_job, read_file, write_file, synonyms, write_drafts, keep_recovery, take_recovery, drop_recovery, equations, equation, export_pdf, open_link, show_file, screen_clip, voice_typing,
+            keep_version, versions, open_version, drop_versions, guard, unguard, fonts, printers, print_job, join_pdf, read_file, write_file, synonyms, write_drafts, keep_recovery, take_recovery, drop_recovery, equations, equation, export_pdf, open_link, show_file, screen_clip, voice_typing,
             new_window, start_with, windows_open, focus_window, arrange_windows
         ])
         .run(tauri::generate_context!())

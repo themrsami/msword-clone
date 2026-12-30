@@ -1,4 +1,5 @@
 // Turns one long document into sheets of paper.
+import { around } from './around.js';
 import { fitNotes, setNotes, alignPages, repeatHeads, drawHeads } from './pages.js';
 import { D, el, PT, hooks, renderP, dressP, renderBlocks, readBlocks, styleCss, pageText, J, clean, placeObject, boxRules, getCols, setCols, styleOf } from './model.js';
 import { E, on, commit, attach, getSel, setSel, plen, formatPara, look, locate, enter } from './editor.js';
@@ -25,7 +26,7 @@ const geo = (p = sect().page) => {
 /* ---------- sections ---------- */
 // A paragraph with `sec` ends a section and holds its page setup and headers. The last section is the document's own.
 
-const WHOLE = ['color', 'watermark', 'wmpic', 'hyphen'], MARGINS = ['hdr', 'ftr', 'hdr1', 'ftr1', 'hdr2', 'ftr2'];
+const WHOLE = ['color', 'hyphen'], MARGINS = ['hdr', 'ftr', 'hdr1', 'ftr1', 'hdr2', 'ftr2'];
 let pages = []; // one entry a sheet: where it lies, its measures, and the section it belongs to
 let secRule;
 const marks = () => [...E.body.querySelectorAll('p[data-sec]')].filter((p) => !p.closest('td'));
@@ -195,14 +196,14 @@ function anchor(e, o) {
   const g = q.g, px = (r.left - b.left) / z - q.x, py = (r.top - b.top) / z - q.y, W = o.w * PT, H = o.h * PT, cs = getComputedStyle(p), pad = parseFloat(cs.paddingLeft) || 0;
   const [x0, x1] = o.rx === 'page' ? [0, g.w] : o.rx === 'margin' ? [g.ml, g.w - g.mr] : [px + pad, px + r.width], [y0, y1] = o.ry === 'page' ? [0, g.h] : o.ry === 'margin' ? [g.mt, g.h - g.mb] : [py, py + r.height];
   const x = o.ax ? { center: (x0 + x1 - W) / 2, right: x1 - W }[o.ax] ?? x0 : x0 + (o.x || 0) * PT, y = o.ay ? { center: (y0 + y1 - H) / 2, bottom: y1 - H }[o.ay] ?? y0 : y0 + (o.y || 0) * PT;
-  if (o.ax) { o.x = +((x - x0) / PT).toFixed(2); delete o.ax; } if (o.ay) { o.y = +((y - y0) / PT).toFixed(2); delete o.ay; } // from now on it is measured, so it can be dragged
+  if (o.ax) { o.x = +((x - x0) / PT).toFixed(2); if (o.wrap !== 'both') delete o.ax; } if (o.ay) { o.y = +((y - y0) / PT).toFixed(2); delete o.ay; } // from now on it is measured, so it can be dragged
   e.style.left = `${(x - px).toFixed(2)}px`; e.style.top = `${(y - py).toFixed(2)}px`;
 }
 hooks.anchor = anchor;
 /** After pages are known: put page-placed things where they belong, and cut what hangs over the paper's edge. */
 function anchors() {
   const b = stack.getBoundingClientRect(), z = printingNow ? 1 : V.zoom, l = [];
-  for (const e of stack.querySelectorAll('.obj:is([data-wrap=front], [data-wrap=behind])')) { const o = D.doc.objs[e.dataset.o]; if (!o) continue; if (o.rx || o.ry || o.ax || o.ay) anchor(e, o); l.push([e, o]); }
+  for (const e of stack.querySelectorAll('.obj:is([data-wrap=front], [data-wrap=behind], [data-wrap=both])')) { const o = D.doc.objs[e.dataset.o]; if (!o) continue; if (o.rx || o.ry || o.ax || o.ay) anchor(e, o); l.push([e, o]); }
   const cut = l.map(([e, o]) => {
     const r = e.getBoundingClientRect(), p = e.closest('p'), q = p && !e.closest('.sheet') && pages[pageOf(p) - 1]; if (!q || o.rot) return '';
     const x = (r.left - b.left) / z - q.x, y = (r.top - b.top) / z - q.y, w = r.width / z, h = r.height / z, c = [-y, x + w - q.g.w, y + h - q.g.h, -x].map((v) => Math.max(0, v));
@@ -219,7 +220,7 @@ export function layout(printing = false) {
   printingNow = printing;
   const G = wrapSecs(), many = G.length > 1 || G[0].secs.length > 1;
   pages.many = many;
-  joinBoxes(); tabStops();
+  joinBoxes(); tabStops(); around(printing ? 1 : V.zoom);
   const gap = printing ? 0 : GAP, p = D.doc.page, b = E.body.style;
   secRule ??= document.head.appendChild(el('style'));
   stack.dataset.mode = V.mode;
@@ -229,7 +230,7 @@ export function layout(printing = false) {
   stack.classList.toggle('grid', V.grid);
   stack.classList.toggle('marks', V.marks);
   stack.dataset.markup = V.markup;
-  b.hyphens = p.hyphen ? 'auto' : 'manual';
+  b.hyphens = p.hyphen ? 'auto' : 'manual'; if (p.hyphen && /^en\b/.test(stack.lang)) E.body.lang = 'en-US'; else E.body.removeAttribute('lang'); // Word parts every kind of English alike
   stack.style.setProperty('--paper', p.color || '#fff');
   for (const k of ['columnCount', 'columnGap', 'columnHeight', 'columnWrap', 'rowGap', 'left', 'top', 'columnFill', 'columnRule', 'width']) if (many || !paged() && !printing) b[k] = '';
   if (!paged() && !printing) {
@@ -292,12 +293,12 @@ export function layout(printing = false) {
     const last = list[list.length - 1], kk = many || side || printing ? 1 : G[0].g?.k ?? geo(p).k;
     stack.style.width = `${side ? last.x + last.g.w : many ? wide : G[0].page.mirror ? Math.max(...list.map((q) => q.x + q.g.w)) : Math.min(kk, V.count) * (last.g.w + gap) - gap}px`;
     stack.style.height = `${side ? Math.max(...list.map((q) => q.g.h)) : last.y + last.g.h}px`;
-    const S = G.flatMap((q) => q.secs), s = JSON.stringify([list.map((q) => [q.x, q.y, q.sec, q.no, q.blank]), V.mode, gap, S.map(({ p: _, host, ...r }) => r), D.doc.even, D.doc.meta, hooks.stamp?.()]);
+    const S = G.flatMap((q) => q.secs); readQuoted(S); const s = JSON.stringify([quoted, list.map((q) => [q.x, q.y, q.sec, q.no, q.blank]), V.mode, gap, S.map(({ p: _, host, ...r }) => r), D.doc.even, D.doc.meta, hooks.stamp?.()]);
     if (s !== sig && !(slot && E.root !== E.body && sheets.children.length === V.count)) {
       sig = s;
       const keep = slot && E.root !== E.body ? { slot, i: +E.root.closest('.sheet').dataset.i } : null;
       if (keep) leave();
-      sheets.replaceChildren(...list.map((q, i) => sheet(i, q, S[q.sec])));
+      sheets.replaceChildren(...list.map((q, i) => sheet(i, q, S[q.sec]))); tabStops();
       if (pushed()) { sig = ''; if (keep) openMargin(keep.slot, Math.min(keep.i, V.count - 1)); return layout(printing); }
       if (keep) openMargin(keep.slot, Math.min(keep.i, V.count - 1));
     }
@@ -334,7 +335,7 @@ export function tabStops() {
     const tabs = [...p.querySelectorAll('.tab')]; if (!tabs.length) continue;
     const d = J(p, 'p'), key = `${p.dataset.p}|${p.dataset.s}|${p.innerHTML.length}|${p.textContent}|${p.clientWidth}`;
     if (tabSeen.get(p) === key) continue;
-    const st = getComputedStyle(p), rtl = st.direction === 'rtl', lead = parseFloat(st.marginInlineStart) / PT, stops = [...d.tabs].sort((a, b) => a.p - b.p), zoom = V.zoom * PT;
+    const st = getComputedStyle(p), rtl = st.direction === 'rtl', lead = parseFloat(st.marginInlineStart) / PT, stops = [...d.tabs].sort((a, b) => a.p - b.p), zoom = (printingNow ? 1 : V.zoom) * PT;
     const box = p.getBoundingClientRect(), x0 = rtl ? box.right : box.left, r = document.createRange();
     for (const t of tabs) { t.style.tabSize = ''; delete t.dataset.ld; }
     tabs.forEach((t, i) => {
@@ -348,7 +349,7 @@ export function tabStops() {
         const line = [...r.getClientRects()]; w = line.reduce((a, c) => (Math.abs(c.bottom - line[0].bottom) < 8 * V.zoom ? a + 0 : a), 0) + (line.length ? (Math.max(...line.map((c) => c.right)) - Math.min(...line.map((c) => c.left))) / zoom : 0);
         if (stop.a === 'center') w /= 2;
       }
-      t.style.tabSize = `${Math.max(stop.p - lead - w, x - lead + 1).toFixed(2)}pt`;
+      t.style.tabSize = `${Math.max(stop.p - lead - w - (stop.a && stop.a !== 'left' ? 0.12 : 0), x - lead + 1).toFixed(2)}pt`;
       if (stop.l) t.dataset.ld = stop.l;
     });
     tabSeen.set(p, key);
@@ -470,6 +471,25 @@ function uneven(G, many) {
   }
 }
 let printingNow = false;
+/** The words a watermark from Word shows, stretched to the size it gives. */
+function wordMark({ watermark, wmst: o }, g) {
+  const f = `100px "${(o.font || 'Calibri').replace(/"/g, '')}"`, c = document.createElement('canvas').getContext('2d'); c.font = f; const m = c.measureText(watermark), up = m.fontBoundingBoxAscent, w = m.width || 1, h = up + m.fontBoundingBoxDescent;
+  const e = el('div', { className: 'mark own', style: `left:${g.ml + g.tw / 2}px;top:${g.mt + g.th / 2}px;width:${o.w * PT}px;height:${o.h * PT}px;transform:rotate(${o.rot || 0}deg);opacity:${o.see ?? 1}` });
+  e.innerHTML = `<svg width="100%" height="100%" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><text x="0" y="${up}" style='font:${f}'></text></svg>`; e.querySelector('text').textContent = watermark; e.querySelector('text').style.fill = o.color || '#d5d8d6'; return e;
+}
+/** Paragraphs that headers quote (STYLEREF), with the page each is on. */
+let quoted = [];
+function readQuoted(S) {
+  const names = new Set(); for (const s of S) for (const k of MARGINS) for (const m of JSON.stringify(s[k] || []).matchAll(/"STYLEREF +(?:\\"([^"\\]+)|([^\s"\\]+))/g)) names.add((m[1] || m[2]).toLowerCase());
+  const ids = new Map(D.doc.styles.filter((s) => names.has(s.name.toLowerCase()) || names.has(s.id.toLowerCase())).map((s) => [s.id, [s.name.toLowerCase(), s.id.toLowerCase()]]));
+  quoted = ids.size ? [...E.body.querySelectorAll('p')].filter((p) => ids.has(p.dataset.s) && !p.dataset.gen && p.textContent.trim()).map((p) => ({ n: ids.get(p.dataset.s), pg: pageOf(p), t: plain(p), mk: (p.dataset.mk || '').replace(/\.$/, '') })) : [];
+}
+const plain = (p) => [...p.childNodes].filter((c) => c.nodeType === 3 || c.nodeType === 1 && !c.dataset.del && !c.dataset.hide).map((c) => c.textContent).join('').trim();
+/** What a header quotes on this page: the first there, or the last before it. */
+function headAt(code, pg) {
+  const a = /STYLEREF\s+(?:"([^"]+)"|(\S+))/.exec(code), n = (a?.[1] || a?.[2] || '').toLowerCase(), l = quoted.filter((q) => q.n.includes(n)), on = l.filter((q) => q.pg === pg), q = (/\\l\b/.test(code) ? on.at(-1) : on[0]) || l.findLast((x) => x.pg < pg) || l[0];
+  return q ? (/\\[nrw]\b/.test(code) ? q.mk || '0' : q.t) : null;
+}
 function sheet(i, { x, y, g, blank, lead, no, sec }, S) {
   const d = { ...S, even: D.doc.even }, first = S.first && lead, even = d.even && no % 2 === 0;
   const s = el('div', { className: 'sheet', style: `left:${x}px;top:${y}px;width:${g.w}px;height:${g.h}px` });
@@ -477,7 +497,7 @@ function sheet(i, { x, y, g, blank, lead, no, sec }, S) {
   if (blank) { s.classList.add('blank'); return s; }
   if (d.page.border?.startsWith('art:')) s.append(artFrame(d.page, g)); else if (d.page.border) { const { bc, bw, bsides, border } = d.page; s.append(el('div', { className: `frame ${border}`, style: `${bc ? `border-color:${bc};` : ''}${bw ? `border-width:${border === 'double' ? Math.max(bw * 3, 2.25) : bw}pt;` : ''}${bsides ? ['top', 'right', 'bottom', 'left'].map((x) => (bsides.includes(x[0]) ? '' : `border-${x}:0;`)).join('') : ''}` })); }
   if (d.page.rule && ownWidths(d.page) && !pages.many) colSpots(d.page).slice(1).forEach((c) => s.append(el('div', { className: 'colline', style: `left:${g.ml + c.x - (d.page.gap * PT) / 2}px;top:${g.mt}px;height:${g.th}px` })));
-  if (d.page.watermark) s.append(el('div', { className: 'mark', textContent: d.page.watermark, style: `font-size:${Math.min(96, (g.w * 0.95) / Math.max(d.page.watermark.length * 0.6, 1))}px` }));
+  if (d.page.watermark && d.page.wmst) s.append(wordMark(d.page, g)); else if (d.page.watermark) s.append(el('div', { className: 'mark', textContent: d.page.watermark, style: `font-size:${Math.min(96, (g.w * 0.95) / Math.max(d.page.watermark.length * 0.6, 1))}px` }));
   if (d.page.wmpic) { const m = d.page.wmpic; s.append(el('img', { className: `markpic${m.wash ? ' wash' : ''}`, src: m.src, alt: '', style: `width:${m.w * PT}px;height:${m.h * PT}px;left:${(g.w - m.w * PT) / 2}px;top:${(g.h - m.h * PT) / 2}px` })); }
   for (const [cls, name] of [['hd', first ? 'hdr1' : even ? 'hdr2' : 'hdr'], ['ft', first ? 'ftr1' : even ? 'ftr2' : 'ftr']]) {
     const z = el('div', { className: cls, style: `left:${g.ml}px;width:${g.tw}px;${cls === 'hd' ? 'top' : 'bottom'}:${cls === 'hd' ? (d.page.hd ?? d.page.mt / 2) * PT : (d.page.fd ?? d.page.mb / 2) * PT}px` });
@@ -487,6 +507,9 @@ function sheet(i, { x, y, g, blank, lead, no, sec }, S) {
       const k = f.dataset.f.split(' ')[0];
       if (k === 'PAGE') f.textContent = f.dataset.t = pageText(i + 1);
       else if (k === 'NUMPAGES') f.textContent = f.dataset.t = String(V.count);
+      else if (k === 'SECTIONPAGES') f.textContent = f.dataset.t = String(pages.filter((q) => q.sec === sec && !q.blank).length);
+      else if (k === 'SECTION') f.textContent = f.dataset.t = String(sec + 1);
+      else if (k === 'STYLEREF') { const t = headAt(f.dataset.f, i + 1); if (t != null) f.textContent = f.dataset.t = t; }
     }
     s.append(z);
   }
@@ -545,7 +568,7 @@ export function toPage(x, y) {
 export function pageOf(e, end = false) {
   if (!pages.length) return 1;
   const l = e?.getClientRects(); if (!l?.length) return 1;
-  const r = l[end ? l.length - 1 : 0], b = stack.getBoundingClientRect(), z = V.zoom;
+  const r = l[end ? l.length - 1 : 0], b = stack.getBoundingClientRect(), z = printingNow ? 1 : V.zoom;
   return find((r.left - b.left) / z + 1, (r.top - b.top + 1) / z) + 1;
 }
 

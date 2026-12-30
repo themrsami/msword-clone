@@ -11,7 +11,7 @@ import * as O from './ops.js';
 let K; // the app's own helpers: pick, picked, big, small, group, col, themeCols, wraps…
 export const setup = (k) => { K = k; };
 const objs = () => D.doc.objs, node = (id) => E.root.querySelector(`[data-o="${CSS.escape(id)}"]`);
-const floats = (o) => /front|behind/.test(o.wrap);
+const floats = (o) => /front|behind|both/.test(o.wrap);
 
 /* ---------- several at once ---------- */
 

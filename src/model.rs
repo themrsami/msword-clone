@@ -56,6 +56,10 @@ sparse! {
         pub cc: Option<Value>,
         pub href: Option<String>,
         pub bm: Option<String>,
+        /// The end of the bookmark of that name.
+        pub be: Option<String>,
+        /// Small letters over others that say how they are read: `b` the letters, `t` the reading, `pr` the rest as it came.
+        pub ruby: Option<Value>,
         pub f: Option<String>,
         pub br: Option<String>,
         pub obj: Option<String>,
@@ -101,6 +105,7 @@ sparse! {
         pub hc: Option<String>,
         pub hb: bool,
         pub bf: Option<String>,
+        pub bf2: Option<String>,
         pub tf: Option<String>,
         pub tc: Option<String>,
         pub tb: bool,
@@ -116,6 +121,12 @@ sparse! {
         pub font: Option<String>,
         /// A picture used as the bullet.
         pub pic: Option<String>,
+        /// Every number in it is shown as 1, 2, 3.
+        pub lgl: bool,
+        pub b: Option<bool>,
+        /// Indent and first line, when they are not the usual ones.
+        pub il: Option<f32>,
+        pub fi: Option<f32>,
     }
 }
 sparse! {
@@ -150,12 +161,18 @@ sparse! {
         pub lid: Option<u32>,
         pub pb: bool,
         pub drop: Option<u8>,
+        /// Colour, size, height and line of the drop cap, as Word gave them.
+        pub dst: Option<Value>,
+        /// The space above is left out, as it is where Word starts a new page before a paragraph.
+        pub top0: bool,
         /// Content control wrapped round whole paragraphs.
         pub ctl: Option<Value>,
         /// This paragraph ends a section with its own page setup.
         pub sec: Option<Box<Sec>>,
         /// A tracked change of paragraph formatting.
         pub pc: Option<Value>,
+        /// The paragraph mark itself was added (`ins`) or deleted (`del`).
+        pub pm: Option<Value>,
         pub gen: Option<String>,
         pub runs: Vec<Run>,
     }
@@ -186,12 +203,19 @@ sparse! {
         pub ts: Option<String>,
         pub il: Option<f32>,
         pub lw: Option<f32>,
+        /// Dotted or dashed lines.
+        pub bs: Option<String>,
         pub pad: Vec<f32>,
         pub alt: Option<String>,
         /// Row heights; 0 is automatic, below 0 is exact.
         pub rh: Vec<f32>,
         /// Rows that stay on one page.
         pub ns: Vec<bool>,
+        /// Rows added or deleted while changes were tracked: `ins` or `del`, or null.
+        pub rt: Vec<Value>,
+        /// How many rows at the top repeat, when it is more than one.
+        pub hr: Option<u8>,
+        pub rtl: bool,
         pub rows: Vec<Vec<Cell>>,
     }
 }
@@ -231,6 +255,8 @@ sparse! {
         pub ch: bool,
         pub u: Option<String>,
         pub hl: Option<String>,
+        /// The list its paragraphs are numbered by: `{list,lvl,lid,il,fi}`.
+        pub num: Option<Value>,
     }
 }
 
@@ -254,6 +280,8 @@ pub struct Page {
     pub color: Option<String>,
     pub border: Option<String>,
     pub watermark: Option<String>,
+    /// Size, turn, colour, see-through and font of the watermark's text, when it came from Word.
+    pub wmst: Option<Value>,
     pub wmpic: Option<Box<WmPic>>,
     pub lines: bool,
     pub hyphen: bool,
@@ -293,7 +321,7 @@ impl Default for Page {
         Page {
             w: 595.3, h: 841.9, mt: 72.0, mr: 72.0, mb: 72.0, ml: 72.0,
             cols: 1, gap: 36.0, rule: false, color: None, border: None,
-            watermark: None, wmpic: None, lines: false, hyphen: false, gut: 0.0, mirror: false, va: None, hd: None, fd: None,
+            watermark: None, wmst: None, wmpic: None, lines: false, hyphen: false, gut: 0.0, mirror: false, va: None, hd: None, fd: None,
             lrun: None, lstep: None, lstart: None, bc: None, bw: None, bsides: None, nfmt: None, nstart: None, colw: vec![], start: None, first: false, own: false,
         }
     }
@@ -338,6 +366,10 @@ pub struct Obj {
 #[serde(default)]
 pub struct Note {
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub nh: bool,
     pub runs: Vec<Run>,
 }
 
@@ -397,7 +429,18 @@ pub struct Doc {
     pub guard: Value,
     /// Fonts stored in the file, so it looks the same on a computer without them.
     pub fonts: Vec<Font>,
+    /// Endnotes stand at the end of their section instead of the end of the document.
+    pub endsec: bool,
+    /// Data stored beside the text, which form fields can be linked to.
+    pub stores: Vec<Store>,
     pub extra: Value,
+}
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Store {
+    pub id: String,
+    pub xml: String,
+    pub props: String,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]

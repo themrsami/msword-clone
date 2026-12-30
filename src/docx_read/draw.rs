@@ -25,7 +25,7 @@ impl El {
         o.extend(self.attrs.iter().filter(|(k, v)| k.starts_with("r:") && !v.is_empty()).map(|a| a.1.clone()));
         self.els().for_each(|e| e.ids(o));
     }
-    fn all<'a>(&'a self, n: &str, o: &mut Vec<&'a El>) { for e in self.els() { if e.name == n { o.push(e) } else { e.all(n, o) } } }
+    pub(super) fn all<'a>(&'a self, n: &str, o: &mut Vec<&'a El>) { for e in self.els() { if e.name == n { o.push(e) } else { e.all(n, o) } } }
 }
 const EMU: f32 = 12700.0;
 fn r2(v: f32) -> f32 { (v * 100.0).round() / 100.0 }
@@ -36,12 +36,14 @@ pub(super) fn place(d: &El) -> Obj {
     let off = |a: &str| r2(d.get(a).and_then(|h| h.get("wp:posOffset")).and_then(|o| o.text().trim().parse::<f32>().ok()).unwrap_or(0.0) / EMU);
     let wrap = if d.name == "wp:inline" { "inline" } else if d.get("wp:wrapNone").is_some() { if d.at("behindDoc") == Some("1") { "behind" } else { "front" } } else if d.get("wp:wrapTopAndBottom").is_some() { "block" } else {
         let h = d.get("wp:positionH");
+        let sides = ["wp:wrapSquare", "wp:wrapTight", "wp:wrapThrough"].iter().find_map(|n| d.get(n)).and_then(|w| w.at("wrapText")) == Some("bothSides") && h.and_then(|h| h.at("relativeFrom")) != Some("page");
+        let (x, w) = (off("wp:positionH"), ext("cx"));
         let right = h.and_then(|h| h.get("wp:align")).map(|a| a.text() == "right").unwrap_or_else(|| off("wp:positionH") > 200.0);
-        if right { "right" } else { "left" }
+        if sides && (h.and_then(|h| h.get("wp:align")).is_some_and(|a| a.text().trim() == "center") || x > 72.0 && x + w < 340.0) { "both" } else if right { "right" } else { "left" }
     };
     let poly = d.get("wp:wrapTight").or(d.get("wp:wrapThrough")).and_then(|w| w.get("wp:wrapPolygon")).map(|p| p.els().filter_map(|q| Some((q.num("x")? / 21600.0, q.num("y")? / 21600.0))).collect::<Vec<_>>()).map(|mut v| { if v.len() > 3 && v.first() == v.last() { v.pop(); } v }).unwrap_or_default();
-    let from = |a: &str| d.get(a).and_then(|h| h.at("relativeFrom")).and_then(|r| match r { "page" => Some("page"), "margin" => Some("margin"), "leftMargin" if a == "wp:positionH" => Some("page"), "topMargin" if a == "wp:positionV" => Some("page"), _ => None }).map(String::from).filter(|_| matches!(wrap, "front" | "behind"));
-    let lined = |a: &str| d.get(a).and_then(|h| h.get("wp:align")).map(|t| match t.text().trim() { "inside" => "left".into(), "outside" => "right".into(), t => t.to_string() }).filter(|_| matches!(wrap, "front" | "behind"));
+    let from = |a: &str| d.get(a).and_then(|h| h.at("relativeFrom")).and_then(|r| match r { "page" => Some("page"), "margin" => Some("margin"), "leftMargin" if a == "wp:positionH" => Some("page"), "topMargin" if a == "wp:positionV" => Some("page"), _ => None }).map(String::from).filter(|_| matches!(wrap, "front" | "behind" | "both"));
+    let lined = |a: &str| d.get(a).and_then(|h| h.get("wp:align")).map(|t| match t.text().trim() { "inside" => "left".into(), "outside" => "right".into(), t => t.to_string() }).filter(|_| matches!(wrap, "front" | "behind" | "both"));
     Obj { rx: from("wp:positionH"), ry: from("wp:positionV"), ax: lined("wp:positionH"), ay: lined("wp:positionV"), w: ext("cx"), h: ext("cy"), poly, wrap: wrap.into(), x: off("wp:positionH"), y: off("wp:positionV"), z: d.num("relativeHeight").map(|z| (z / 1024.0) as i32 - 1000).unwrap_or(0).clamp(-999, 999),
         alt: d.get("wp:docPr").and_then(|p| p.at("descr")).unwrap_or("").into(), ..Default::default() }
 }
@@ -346,6 +348,25 @@ impl R<'_> {
         let mut d = json!({ "type": kind, "title": title, "names": names, "rows": rows });
         if colors.iter().all(|c| c.is_some()) && !matches!(kind, "pie" | "ring") { d["colors"] = json!(colors); }
         if c.find("c:dLbls").and_then(|l| l.get("c:showVal")).is_some_and(|v| v.at("val") == Some("1")) { d["labels"] = json!(true); }
+        // Columns and a line together, or a second scale on the right.
+        let axes: Vec<&El> = plot.els().filter(|e| e.name == "c:valAx").collect();
+        let id = |e: &El| e.get("c:axId").and_then(|a| a.at("val")).unwrap_or("").to_string();
+        let far = |k: &El| k.els().filter(|a| a.name == "c:axId").any(|a| axes.iter().any(|x| id(x) == a.at("val").unwrap_or("") && x.get("c:axPos").and_then(|p| p.at("val")) == Some("r")));
+        if matches!(kind, "column" | "line") && kinds.iter().all(|k| matches!(k.name.as_str(), "c:barChart" | "c:lineChart")) && (kinds.len() > 1 || axes.iter().any(|a| a.get("c:title").is_some())) {
+            let words = |e: Option<&El>| { let mut v = vec![]; if let Some(e) = e { e.all("a:t", &mut v); } v.iter().map(|x| x.text()).collect::<String>() };
+            let (mut types, mut right, mut lab) = (vec![], vec![], vec![]);
+            for k in &kinds { for s in k.els().filter(|s| s.name == "c:ser") {
+                types.push(if k.name == "c:barChart" { "column" } else { "line" }); right.push(far(k));
+                let l = s.get("c:dLbls").or(k.get("c:dLbls")).filter(|l| l.get("c:showVal").is_some_and(|v| v.at("val") == Some("1")));
+                lab.push(l.map(|l| l.get("c:dLblPos").and_then(|p| p.at("val")).unwrap_or("t").to_string()));
+            } }
+            let ax = |r: bool| axes.iter().find(|a| (a.get("c:axPos").and_then(|p| p.at("val")) == Some("r")) == r).map(|a| {
+                let n = |e: Option<&El>| e.and_then(|v| v.num("val"));
+                json!({ "title": words(a.get("c:title")), "max": n(a.get("c:scaling").and_then(|s| s.get("c:max"))), "min": n(a.get("c:scaling").and_then(|s| s.get("c:min"))), "step": n(a.get("c:majorUnit")) })
+            });
+            d["labels"] = json!(lab.iter().any(|l| l.is_some()));
+            d["mix"] = json!({ "types": types, "right": right, "lab": lab, "l": ax(false), "r": ax(true), "gap": kinds[0].get("c:gapWidth").and_then(|g| g.num("val")).unwrap_or(150.0), "frame": c.get("c:spPr").is_none(), "font": c.get("c:txPr").and_then(|t| t.find("a:latin")).and_then(|l| l.at("typeface")) });
+        }
         Some((d, own))
     }
 
@@ -380,8 +401,14 @@ impl R<'_> {
         let s = k.els().find(|s| s.name.starts_with("v:") && s.name != "v:shapetype" || s.name == "v:group");
         let st: HashMap<String, String> = s.and_then(|s| s.at("style")).unwrap_or("").split(';').filter_map(|p| p.split_once(':')).map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).collect();
         let len = |n: &str| st.get(n).and_then(|v| { let (num, f) = if let Some(x) = v.strip_suffix("in") { (x, 72.0) } else if let Some(x) = v.strip_suffix("cm") { (x, 28.35) } else if let Some(x) = v.strip_suffix("mm") { (x, 2.835) } else if let Some(x) = v.strip_suffix("px") { (x, 0.75) } else { (v.trim_end_matches("pt"), 1.0) }; num.parse::<f32>().ok().map(|n| r2(n * f)) });
-        if let Some(w) = s.filter(|s| s.at("id").is_some_and(|i| i.contains("Watermark") || i.contains("WaterMark"))) {
-            if let Some(t) = w.get("v:textpath").and_then(|t| t.at("string")) { self.mark = Some(t.into()); return }
+        if let Some(w) = s.filter(|s| s.at("id").is_some_and(|i| i.contains("Watermark") || i.contains("WaterMark")) || self.in_head && s.get("v:textpath").is_some() && st.get("position").is_some_and(|p| p == "absolute")) {
+            if let Some(p) = w.get("v:textpath") {
+                let see = w.get("v:fill").and_then(|f| f.at("opacity")).and_then(|o| o.strip_suffix('f').and_then(|v| v.parse::<f32>().ok()).map(|v| v / 65536.0).or(o.trim_end_matches('%').parse().ok())).unwrap_or(1.0);
+                let font = p.at("style").and_then(|s| s.split("font-family:").nth(1)).map(|f| f.split(';').next().unwrap_or("").replace(['"', '\''], "")).unwrap_or_default();
+                self.mark = Some(p.at("string").unwrap_or("").into());
+                self.markst = (!w.at("id").is_some_and(|i| i.starts_with("FoolscapWatermark"))).then(|| json!({ "w": len("width").unwrap_or(460.0), "h": len("height").unwrap_or(92.0), "rot": st.get("rotation").and_then(|r| r.parse::<f32>().ok()).unwrap_or(0.0), "color": color(w.at("fillcolor").map(|c| c.split_whitespace().next().unwrap_or("").trim_start_matches('#'))), "see": see, "font": font }));
+                return;
+            }
             if let Some(i) = w.get("v:imagedata") { if let Some(src) = i.at("r:id").map(String::from).and_then(|id| self.rel.get(&id).map(|r| resolve(&r.1))).and_then(|t| part(&mut self.z, &t)).and_then(|b| crate::other::data_url(&b)) { self.markpic = Some(Box::new(WmPic { src, w: len("width").unwrap_or(300.0), h: len("height").unwrap_or(300.0), wash: i.at("gain").is_some() })); return } }
         }
         let mut o = Obj { w: len("width").unwrap_or(120.0), h: len("height").unwrap_or(60.0), ..Default::default() };

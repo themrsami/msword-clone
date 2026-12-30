@@ -172,6 +172,7 @@ impl P<'_> {
                 for _ in 0..6 { self.c.next(); }
                 M::Fence(l, self.delimiter(), Box::new(inner))
             }
+            "int" | "iint" | "oint" if { self.spaces(); self.c.clone().take(7).eq("\\limits".chars()) } => { for _ in 0..7 { self.c.next(); } M::Op(format!("{}{LIM}", match name.as_str() { "int" => '∫', "iint" => '∬', _ => '∮' })) }
             "right" => return Err("There is a \\right without a \\left".into()),
             "matrix" | "array" | "eqalign" => {
                 self.spaces();
@@ -243,8 +244,10 @@ fn is_fn(m: &M) -> bool {
 /// After one of these a minus takes away; after any other sign it belongs to the number that follows.
 const CLOSERS: &[&str] = &[")", "]", "}", "|", "⟩", "!", "′", "⋯", "…", "∞", "∂", "∅", "°", "%"];
 fn is_sign(m: &M) -> bool { matches!(m, M::Op(s) if ["−", "-", "+", "±", "∓"].contains(&s.as_str())) }
+/// Marks an integral whose limits stand above and below it.
+const LIM: char = '\u{34f}';
 fn is_nary(m: &M) -> bool {
-    matches!(m, M::Op(s) if ["∑", "∏", "∫", "∬", "∮"].contains(&s.as_str()))
+    matches!(m, M::Op(s) if ["∑", "∏", "∫", "∬", "∮"].contains(&s.trim_end_matches(LIM)))
 }
 
 fn ml(m: &M) -> String {
@@ -255,7 +258,7 @@ fn ml(m: &M) -> String {
         M::Op(s) if ["[", "]", "(", ")", "|", "{", "}", "⟨", "⟩", "⌈", "⌉", "⌊", "⌋", "‖"].contains(&s.as_str()) => format!("<mo stretchy=\"false\">{}</mo>", esc(s)), // only a pair told to grow does so
         M::Op(s) if s == "⋯" || s == "…" => format!("<mi>{s}</mi>"),
         M::Op(s) if s == "/" => "<mo lspace=\"0\" rspace=\"0\">/</mo>".into(),
-        M::Op(s) => format!("<mo>{}</mo>", esc(s)),
+        M::Op(s) => format!("<mo>{}</mo>", esc(s.trim_end_matches(LIM))),
         M::Text(s) => format!("<mtext>{}</mtext>", esc(s).replace(' ', "\u{a0}")),
         M::Frac(a, b) => format!("<mfrac>{}{}</mfrac>", ml(a), ml(b)),
         M::Full(a, b) => format!("<mfrac displaystyle=\"false\"><mstyle scriptlevel=\"0\">{}</mstyle><mstyle scriptlevel=\"0\">{}</mstyle></mfrac>", ml(a), ml(b)),
@@ -275,7 +278,7 @@ fn ml(m: &M) -> String {
             r.iter().map(|r| format!("<mtr>{}</mtr>", r.iter().map(|c| format!("<mtd>{}</mtd>", ml(c))).collect::<String>())).collect::<String>(), if *b { "<mo>]</mo>" } else { "" }
         ),
         M::Script(b, s, p) => {
-            let over = matches!(&**b, M::Op(o) if o == "∑" || o == "∏") || matches!(&**b, M::Text(o) if ["lim", "max", "min"].contains(&o.as_str()));
+            let over = matches!(&**b, M::Op(o) if o == "∑" || o == "∏" || o.ends_with(LIM)) || matches!(&**b, M::Text(o) if ["lim", "max", "min"].contains(&o.as_str()));
             let (one, two, both) = if over { ("munder", "mover", "munderover") } else { ("msub", "msup", "msubsup") };
             match (s, p) {
                 (Some(s), Some(p)) => format!("<{both}>{}{}{}</{both}>", ml(b), ml(s), ml(p)),
@@ -324,7 +327,7 @@ fn om(m: &M) -> String {
             }
             o
         }
-        M::Id(s) | M::Num(s) | M::Op(s) => mr(s, false),
+        M::Id(s) | M::Num(s) | M::Op(s) => mr(s.trim_end_matches(LIM), false),
         M::Text(s) => mr(s, true),
         M::Frac(a, b) => format!("<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>", om(a), om(b)),
         // Word shrinks what is in it by a quarter, so it is told a third more.
@@ -351,9 +354,10 @@ fn om(m: &M) -> String {
 
 fn nary(op: &M, sub: Option<&M>, sup: Option<&M>, body: Option<&M>) -> String {
     let M::Op(c) = op else { return om(op) };
+    let (c, lim) = (c.trim_end_matches(LIM), if c.ends_with(LIM) { "<m:limLoc m:val=\"undOvr\"/>" } else { "" });
     let hide = |x: Option<&M>, n: &str| if x.is_none() { format!("<m:{n}Hide m:val=\"1\"/>") } else { String::new() };
     format!(
-        "<m:nary><m:naryPr><m:chr m:val=\"{c}\"/>{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{}</m:e></m:nary>",
+        "<m:nary><m:naryPr><m:chr m:val=\"{c}\"/>{lim}{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{}</m:e></m:nary>",
         hide(sub, "sub"), hide(sup, "sup"),
         sub.map(om).unwrap_or_default(), sup.map(om).unwrap_or_default(), body.map(om).unwrap_or_default()
     )

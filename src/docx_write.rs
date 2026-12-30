@@ -80,6 +80,17 @@ struct W<'a> {
     held: std::collections::HashSet<String>,
     sections: usize,
     main: bool,
+    /// A paragraph is being written: headers and text boxes inside it hold runs that comments don't count.
+    busy: bool,
+    counted: bool,
+    moves: HashMap<(bool, String), usize>,
+    /// A move whose paragraph mark moved too ends after the paragraph.
+    after: String,
+    /// Bookmarks whose end is somewhere else than their start: names still to come, and ids of those begun.
+    ends: std::collections::HashSet<String>,
+    begun: Vec<(String, u32)>,
+    /// The numbers of the replies to each comment.
+    replies: HashMap<usize, Vec<usize>>,
 }
 
 /// The kind of Word file, from its ending: a document, a template, or one that may hold macros.
@@ -94,7 +105,7 @@ fn build(d: &Doc, main: &str) -> Result<Vec<u8>, String> {
     count_comments(&d.blocks, &mut n, &mut cm);
     let mut w = W {
         d, rels: Rels::default(), media: vec![], extra: vec![], media_of: HashMap::new(), lists: vec![], solo: None, id: 100,
-        note_ids: HashMap::new(), notes: vec![], cm, run_no: 0, margins: 0, held: Default::default(), sections: 0, main: true,
+        note_ids: HashMap::new(), notes: vec![], cm, run_no: 0, margins: 0, held: Default::default(), sections: 0, main: true, busy: false, counted: false, moves: HashMap::new(), after: String::new(), ends: Default::default(), begun: vec![], replies: reply_ids(d),
         cm_no: d.comments.iter().enumerate().map(|(i, c)| (c.id.clone(), i)).collect(),
     };
     for (k, t) in [("styles", "styles.xml"), ("numbering", "numbering.xml"), ("settings", "settings.xml"), ("footnotes", "footnotes.xml"), ("endnotes", "endnotes.xml"), ("comments", "comments.xml")] {
@@ -102,13 +113,21 @@ fn build(d: &Doc, main: &str) -> Result<Vec<u8>, String> {
     }
     w.fonts();
     let mut body = String::new();
+    walk_runs(&d.blocks, &mut |r| { if let Some(b) = &r.be { w.ends.insert(b.clone()); } });
+    for s in &d.styles { if let Some((lid, k, _)) = style_list(s) { w.list_no(lid, k); } }
     w.blocks(&d.blocks, &mut body);
+    for (_, n) in std::mem::take(&mut w.begun) { let _ = write!(body, "<w:bookmarkEnd w:id=\"{n}\"/>"); }
+    w.stores();
     if !matches!(d.blocks.last(), Some(Block::P(_))) {
         body.push_str("<w:p/>");
     }
 
     let last = Sec { page: Page { first: d.first, ..d.page.clone() }, hdr: d.hdr.clone(), ftr: d.ftr.clone(), hdr1: d.hdr1.clone(), ftr1: d.ftr1.clone(), hdr2: d.hdr2.clone(), ftr2: d.ftr2.clone() };
     let sect = w.section(&last);
+    if threads(d) {
+        w.rels.add("http://schemas.microsoft.com/office/2011/relationships/commentsExtended", "commentsExtended.xml", false);
+        w.extra.push(("word/commentsExtended.xml".into(), comments_more(d).into_bytes(), Some("application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml".into())));
+    }
     let (foot, foot_rels) = w.notes_part("footnote");
     let (end, end_rels) = w.notes_part("endnote");
 
@@ -138,7 +157,7 @@ fn build(d: &Doc, main: &str) -> Result<Vec<u8>, String> {
         ("_rels/.rels".into(), root.xml().into_bytes()),
         ("word/document.xml".into(), document.into_bytes()),
         ("word/_rels/document.xml.rels".into(), w.rels.xml().into_bytes()),
-        ("word/styles.xml".into(), styles(d).into_bytes()),
+        ("word/styles.xml".into(), styles(d, &w.lists).into_bytes()),
         ("word/numbering.xml".into(), number.into_bytes()),
         ("word/_rels/numbering.xml.rels".into(), number_rels.into_bytes()),
         ("word/settings.xml".into(), settings(d).into_bytes()),
@@ -186,6 +205,35 @@ fn count_comments(blocks: &[Block], n: &mut usize, out: &mut HashMap<String, (us
     }
 }
 
+fn walk_runs(blocks: &[Block], f: &mut dyn FnMut(&Run)) {
+    for b in blocks { match b { Block::P(p) => p.runs.iter().for_each(&mut *f), Block::Table(t) => for c in t.rows.iter().flatten() { walk_runs(&c.blocks, f) } } }
+}
+fn polygon(p: &[(f32, f32)]) -> String {
+    let pts: String = p.iter().chain(p.first()).enumerate().map(|(i, (x, y))| format!("<wp:{} x=\"{}\" y=\"{}\"/>", if i == 0 { "start" } else { "lineTo" }, (x * 21600.0).round() as i64, (y * 21600.0).round() as i64)).collect();
+    format!("<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"1\">{pts}</wp:wrapPolygon></wp:wrapTight>")
+}
+fn threads(d: &Doc) -> bool { d.comments.iter().any(|c| c.done || !c.replies.is_empty()) }
+fn reply_ids(d: &Doc) -> HashMap<usize, Vec<usize>> {
+    let mut n = d.comments.len();
+    d.comments.iter().enumerate().map(|(i, c)| (i, c.replies.iter().map(|_| { n += 1; n - 1 }).collect())).collect()
+}
+fn para_id(n: usize) -> String { format!("{:08X}", 0x3F00_0001 + n) }
+fn comments_more(d: &Doc) -> String {
+    let ids = reply_ids(d);
+    let mut x = format!("{HEAD}<w15:commentsEx xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">");
+    for (i, c) in d.comments.iter().enumerate() {
+        let _ = write!(x, "<w15:commentEx w15:paraId=\"{}\" w15:done=\"{}\"/>", para_id(i), c.done as u8);
+        for n in &ids[&i] { let _ = write!(x, "<w15:commentEx w15:paraId=\"{}\" w15:paraIdParent=\"{}\" w15:done=\"{}\"/>", para_id(*n), para_id(i), c.done as u8); }
+    }
+    x + "</w15:commentsEx>"
+}
+/// A tracked mark as an empty element, for a paragraph mark or a row.
+fn flagged(v: &Value, para: bool) -> String {
+    ["ins", "del"].iter().filter(|k| v[**k].is_object()).map(|k| {
+        let tag = match (v[*k]["mv"].is_string() && para, *k) { (true, "ins") => "moveTo", (true, _) => "moveFrom", (_, k) => k };
+        format!("<w:{tag} w:id=\"{}\"{}/>", change_id(), who(&v[*k]))
+    }).collect()
+}
 fn change_id() -> usize { static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(500_000); N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
 fn who(c: &Value) -> String { format!(" w:author=\"{}\"{}", esc(c["a"].as_str().unwrap_or("")), c["d"].as_str().filter(|d| !d.is_empty()).map(|d| format!(" w:date=\"{}\"", esc(d))).unwrap_or_default()) }
 fn rpr(r: &Run) -> String {
@@ -308,6 +356,12 @@ impl W<'_> {
         self.id
     }
 
+    /// A list of its own look is one list whatever its levels are like; the built-in kinds are told apart.
+    fn list_no(&mut self, lid: u32, kind: &str) -> usize {
+        let own = self.d.lists.contains_key(&lid.to_string());
+        self.lists.iter().position(|x| x.0 == lid && (own || x.1 == kind)).unwrap_or_else(|| { self.lists.push((lid, kind.into())); self.lists.len() - 1 })
+    }
+
     fn blocks(&mut self, blocks: &[Block], o: &mut String) {
         let gen_of = |b: Option<&Block>| match b {
             Some(Block::P(p)) => p.gen.clone(),
@@ -351,6 +405,38 @@ impl W<'_> {
     }
 
     fn para(&mut self, p: &Para, o: &mut String, pre: &str, post: &str) {
+        let was = (self.busy, self.counted);
+        self.counted = self.main && !self.busy;
+        self.busy = true;
+        self.para_in(p, o, pre, post);
+        (self.busy, self.counted) = was;
+    }
+    /// Word knows a move by a pair of named ranges, one round each end.
+    fn moved(&mut self, runs: &[Run], pm: Option<&Value>) -> Vec<(usize, usize, String, String, bool)> {
+        let kind = |r: &Run| if r.del.as_ref().is_some_and(|m| m.mv.is_some()) { Some(false) } else if r.ins.as_ref().is_some_and(|m| m.mv.is_some()) { Some(true) } else { None };
+        let mut out = vec![];
+        let mut i = 0;
+        while i < runs.len() {
+            let Some(to) = kind(&runs[i]) else { i += 1; continue };
+            let mut j = i;
+            while j + 1 < runs.len() && kind(&runs[j + 1]) == Some(to) { j += 1; }
+            let text: String = runs[i..=j].iter().map(|r| r.t.as_str()).collect();
+            let n = self.moves.entry((to, text.clone())).or_insert(0);
+            *n += 1;
+            let mut h: u64 = 1469598103934665603;
+            for b in text.trim().bytes().chain([*n as u8]) { h = (h ^ b as u64).wrapping_mul(1099511628211); }
+            let m = if to { runs[i].ins.as_ref() } else { runs[i].del.as_ref() }.unwrap();
+            let tag = if to { "moveTo" } else { "moveFrom" };
+            let id = self.next();
+            let date = if m.d.is_empty() { "2000-01-01T00:00:00Z" } else { &m.d };
+            let whole = j + 1 == runs.len() && pm.is_some_and(|v| v[if to { "ins" } else { "del" }]["mv"].is_string());
+            out.push((i, j, format!("<w:{tag}RangeStart w:id=\"{id}\" w:author=\"{}\" w:date=\"{}\" w:name=\"move{}\"/>", esc(&m.a), esc(date), h % 1_000_000_000), format!("<w:{tag}RangeEnd w:id=\"{id}\"/>"), whole));
+            i = j + 1;
+        }
+        out
+    }
+
+    fn para_in(&mut self, p: &Para, o: &mut String, pre: &str, post: &str) {
         self.solo = matches!(&p.runs[..], [r] if r.math.is_some() && p.list.is_none()).then(|| match p.align.as_deref() { Some("center") => "center", Some("right") => "right", _ => "left" }.into());
         let rtl = p.rtl == Some(true);
         let mut head = String::new();
@@ -366,11 +452,7 @@ impl W<'_> {
         head += &on("widowControl", p.wc);
         let mut tail = String::new();
         if let Some(k) = &p.list {
-            let key = (p.lid.unwrap_or(1), k.clone());
-            let n = self.lists.iter().position(|x| *x == key).unwrap_or_else(|| {
-                self.lists.push(key);
-                self.lists.len() - 1
-            });
+            let n = self.list_no(p.lid.unwrap_or(1), k);
             let _ = write!(tail, "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{}\"/></w:numPr>", p.lvl.min(8), n + 1);
         }
         if p.nl { tail.push_str("<w:suppressLineNumbers/>"); }
@@ -400,9 +482,12 @@ impl W<'_> {
             let _ = write!(end, "<w:jc w:val=\"{}\"/>", jc(a, rtl));
         }
 
+        if let Some(m) = p.pm.as_ref().filter(|_| self.main) { let _ = write!(end, "<w:rPr>{}</w:rPr>", flagged(m, true)); }
         let mut runs = p.runs.clone();
         let base = self.run_no;
-        self.run_no += runs.len();
+        let counted = self.counted;
+        if counted { self.run_no += runs.len(); }
+        let moves = if self.main { self.moved(&runs, p.pm.as_ref()) } else { vec![] };
         // A drop cap is its own framed paragraph in Word.
         if let (Some(lines), Some(first)) = (p.drop, runs.iter().position(|r| !r.t.is_empty())) {
             let c = runs[first].t.remove(0);
@@ -410,17 +495,19 @@ impl W<'_> {
             r.t = c.to_string();
             let st = self.d.styles.iter().find(|s| Some(&s.id) == p.style.as_ref()).and_then(|s| s.size);
             let size = r.size.or(st).unwrap_or(11.0);
-            r.size = Some((size * 1.22 * lines as f32 * 0.92).round());
+            let own = |k: &str| p.dst.as_ref().and_then(|d| d[k].as_f64()).map(|v| v as f32);
+            r.size = own("size").or(Some((size * 1.22 * lines as f32 * 0.92).round()));
+            if let Some(d) = &p.dst { r.pos = own("pos"); r.color = d["color"].as_str().map(Into::into).or(r.color); r.font = d["font"].as_str().map(Into::into).or(r.font); }
             let _ = write!(
                 o,
                 "<w:p><w:pPr>{}<w:framePr w:dropCap=\"drop\" w:lines=\"{lines}\" w:wrap=\"around\" w:vAnchor=\"text\" w:hAnchor=\"text\"/><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/></w:pPr><w:r>{}<w:t>{}</w:t></w:r></w:p>",
-                &head[..frame_at], tw(size * 1.3 * lines as f32), rpr(&r), esc(&r.t)
+                &head[..frame_at], tw(own("line").unwrap_or(size * 1.3 * lines as f32)), rpr(&r), esc(&r.t)
             );
         }
         let _ = write!(o, "<w:p>");
         if let Some(s) = p.sec.as_ref().filter(|_| self.main) { end += &self.section(s); }
         if let Some(c) = &p.pc {
-            let was = Para { runs: vec![], pc: None, sec: None, gen: None, ctl: None, drop: None, ..serde_json::from_value(c["was"].clone()).unwrap_or_default() };
+            let was = Para { runs: vec![], pc: None, pm: None, sec: None, gen: None, ctl: None, drop: None, ..serde_json::from_value(c["was"].clone()).unwrap_or_default() };
             let mut x = String::new(); self.para(&was, &mut x, "", "");
             let inner = x.split_once("<w:pPr>").and_then(|(_, r)| r.split_once("</w:pPr>")).map(|(a, _)| a).unwrap_or("");
             let _ = write!(end, "<w:pPrChange w:id=\"{}\"{}><w:pPr>{inner}</w:pPr></w:pPrChange>", change_id(), who(c));
@@ -437,21 +524,24 @@ impl W<'_> {
                 held = r.cc.as_ref();
                 if let Some(c) = held { let again = !self.held.insert(c["i"].to_string()); o.push_str(&control(c, self.next(), again)); }
             }
-            if self.main {
+            for m in &moves { if m.0 == i { o.push_str(&m.2); } }
+            if counted {
                 for c in &r.cm {
                     if let (Some((a, _)), Some(n)) = (self.cm.get(c), self.cm_no.get(c)) {
                         if *a == at {
                             let _ = write!(o, "<w:commentRangeStart w:id=\"{n}\"/>");
+                            for n in self.replies.get(n).into_iter().flatten() { let _ = write!(o, "<w:commentRangeStart w:id=\"{n}\"/>"); }
                         }
                     }
                 }
             }
             self.run(r, o);
-            if self.main {
+            for m in &moves { if m.1 == i { if m.4 { self.after.push_str(&m.3); } else { o.push_str(&m.3); } } }
+            if counted {
                 for c in &r.cm {
                     if let (Some((_, b)), Some(n)) = (self.cm.get(c), self.cm_no.get(c)) {
                         if *b == at {
-                            let _ = write!(o, "<w:commentRangeEnd w:id=\"{n}\"/><w:r><w:commentReference w:id=\"{n}\"/></w:r>");
+                            for n in std::iter::once(n).chain(self.replies.get(n).into_iter().flatten()) { let _ = write!(o, "<w:commentRangeEnd w:id=\"{n}\"/><w:r><w:commentReference w:id=\"{n}\"/></w:r>"); }
                         }
                     }
                 }
@@ -460,12 +550,18 @@ impl W<'_> {
         if held.is_some() { o.push_str("</w:sdtContent></w:sdt>"); }
         o.push_str(post);
         o.push_str("</w:p>");
+        o.push_str(&std::mem::take(&mut self.after));
     }
 
     fn run(&mut self, r: &Run, o: &mut String) {
         if let Some(b) = &r.bm {
             let n = self.next();
-            let _ = write!(o, "<w:bookmarkStart w:id=\"{n}\" w:name=\"{}\"/><w:bookmarkEnd w:id=\"{n}\"/>", esc(b));
+            let _ = write!(o, "<w:bookmarkStart w:id=\"{n}\" w:name=\"{}\"/>", esc(b));
+            if self.main && self.ends.contains(b) && !self.begun.iter().any(|x| x.0 == *b) { self.begun.push((b.clone(), n)); } else { let _ = write!(o, "<w:bookmarkEnd w:id=\"{n}\"/>"); }
+            return;
+        }
+        if let Some(b) = &r.be {
+            if let Some(i) = self.begun.iter().position(|x| x.0 == *b) { let _ = write!(o, "<w:bookmarkEnd w:id=\"{}\"/>", self.begun.remove(i).1); }
             return;
         }
         if let Some(m) = &r.math {
@@ -489,6 +585,12 @@ impl W<'_> {
                 "page" | "column" => write!(x, "<w:r><w:br w:type=\"{b}\"/></w:r>"),
                 _ => write!(x, "<w:r>{pr}<w:br/></w:r>"),
             };
+        } else if let Some(v) = &r.ruby {
+            let g = |k: &str| esc(v[k].as_str().unwrap_or(""));
+            let del = if r.del.is_some() { "delText" } else { "t" };
+            let kana = rpr(&Run { font: v["font"].as_str().map(Into::into), size: v["size"].as_f64().map(|v| v as f32).or(r.size.map(|s| s / 2.0)).or(Some(5.0)), ..Default::default() });
+            let head = v["pr"].as_str().filter(|p| !p.is_empty()).map(String::from).unwrap_or_else(|| { let s = (r.size.unwrap_or(11.0) * 2.0) as i32; format!("<w:rubyPr><w:rubyAlign w:val=\"distributeSpace\"/><w:hps w:val=\"{}\"/><w:hpsRaise w:val=\"{}\"/><w:hpsBaseText w:val=\"{s}\"/><w:lid w:val=\"ja-JP\"/></w:rubyPr>", s / 2, s * 9 / 10) });
+            let _ = write!(x, "<w:r>{pr}<w:ruby>{head}<w:rt><w:r>{kana}<w:{del}>{}</w:{del}></w:r></w:rt><w:rubyBase><w:r>{pr}<w:{del}>{}</w:{del}></w:r></w:rubyBase></w:ruby></w:r>", g("t"), g("b"));
         } else if let Some(id) = &r.obj {
             x = self.drawing(id);
             // A picture lowered or raised on its line stays so.
@@ -526,10 +628,18 @@ impl W<'_> {
             if let Some(f) = &r.f {
                 let own = if OWN_FIELDS.iter().any(|p| f.starts_with(p)) { OWN } else { "" };
                 let instr = if gone { "delInstrText" } else { "instrText" };
+                // A field inside this one's code stands between two marks.
+                let mut code = String::new();
+                for c in format!(" {own}{f} ").split_inclusive(['\u{13}', '\u{15}']) {
+                    let t = c.trim_end_matches(['\u{13}', '\u{15}']);
+                    if !t.is_empty() { let _ = write!(code, "<w:r>{pr}<w:{instr} xml:space=\"preserve\">{}</w:{instr}></w:r>", esc(t)); }
+                    if c.ends_with('\u{13}') { let _ = write!(code, "<w:r>{pr}<w:fldChar w:fldCharType=\"begin\"/></w:r>"); }
+                    if c.ends_with('\u{15}') { let _ = write!(code, "<w:r>{pr}<w:fldChar w:fldCharType=\"end\"/></w:r>"); }
+                }
                 let _ = write!(
                     x,
-                    "<w:r>{pr}<w:fldChar w:fldCharType=\"begin\"/></w:r><w:r>{pr}<w:{instr} xml:space=\"preserve\"> {own}{} </w:{instr}></w:r><w:r>{pr}<w:fldChar w:fldCharType=\"separate\"/></w:r><w:r>{pr}{}</w:r><w:r>{pr}<w:fldChar w:fldCharType=\"end\"/></w:r>",
-                    esc(f), text(&r.t)
+                    "<w:r>{pr}<w:fldChar w:fldCharType=\"begin\"/></w:r>{code}<w:r>{pr}<w:fldChar w:fldCharType=\"separate\"/></w:r><w:r>{pr}{}</w:r><w:r>{pr}<w:fldChar w:fldCharType=\"end\"/></w:r>",
+                    text(&r.t)
                 );
             } else if !r.t.is_empty() {
                 let _ = write!(x, "<w:r>{pr}{}</w:r>", text(&r.t));
@@ -553,6 +663,10 @@ impl W<'_> {
                 let id = self.rels.add("hyperlink", h, true);
                 format!("<w:hyperlink r:id=\"{id}\">{x}</w:hyperlink>")
             };
+        }
+        // Neighbouring runs of one link are one link.
+        if let Some(at) = r.href.as_ref().and_then(|_| x.find('>')) {
+            if let Some(i) = o.rfind("<w:hyperlink ") { if o.ends_with("</w:hyperlink>") && o[i..].starts_with(&x[..=at]) { o.truncate(o.len() - 14); o.push_str(&x[at + 1..]); return; } }
         }
         o.push_str(&x);
     }
@@ -602,6 +716,30 @@ impl W<'_> {
             None => old.map(|o| format!("<w:r>{o}</w:r>")).unwrap_or_default(),
         }
     }
+    /// Stored data goes back beside the text, with what was typed into the fields linked to it.
+    fn stores(&mut self) {
+        let d = self.d;
+        let mut said: Vec<(String, String, String)> = vec![];
+        let mut see = |r: &Run| {
+            let Some(c) = r.cc.as_ref().filter(|c| c["ph"] != true) else { return };
+            let (Some(b), i) = (c["bind"].as_str(), c["i"].to_string()) else { return };
+            match said.iter_mut().find(|s| s.0 == i) { Some(s) => s.2 += &r.t, None => said.push((i, b.into(), r.t.clone())) }
+        };
+        for b in [&d.blocks, &d.hdr, &d.ftr, &d.hdr1, &d.ftr1] { walk_runs(b, &mut see); }
+        for (n, s) in d.stores.iter().enumerate() {
+            let mut xml = s.xml.clone();
+            for (_, b, t) in &said {
+                if let Some((_, p)) = b.split_once('|').filter(|(id, _)| id.eq_ignore_ascii_case(&s.id)) { if let Some(x) = crate::docx_read::set_at(&xml, p, t) { xml = x } }
+            }
+            let n = n + 2;
+            let mut r = Rels::default();
+            r.add("customXmlProps", &format!("itemProps{n}.xml"), false);
+            self.extra.push((format!("customXml/item{n}.xml"), xml.into_bytes(), None));
+            self.extra.push((format!("customXml/itemProps{n}.xml"), s.props.clone().into_bytes(), Some("application/vnd.openxmlformats-officedocument.customXmlProperties+xml".into())));
+            self.extra.push((format!("customXml/_rels/item{n}.xml.rels"), r.xml().into_bytes(), None));
+            self.rels.add("customXml", &format!("../customXml/item{n}.xml"), false);
+        }
+    }
     /// Fonts that came with the file go back into it.
     fn fonts(&mut self) {
         use base64::Engine;
@@ -628,17 +766,15 @@ impl W<'_> {
         let (cx, cy) = (emu(ob.w.max(1.0)), emu(ob.h.max(1.0)));
         let props = format!("<wp:docPr id=\"{n}\" name=\"{}\" descr=\"{}\"/><wp:cNvGraphicFramePr/>", esc(name), esc(&ob.alt));
         let body = match ob.wrap.as_str() {
-            "front" | "behind" => {
+            "front" | "behind" | "both" => {
+                let (wrap, dist, lap) = if ob.wrap == "both" { (if ob.poly.len() > 2 { polygon(&ob.poly) } else { "<wp:wrapSquare wrapText=\"bothSides\"/>".into() }, "distT=\"45720\" distB=\"45720\" distL=\"91440\" distR=\"91440\"", 1) } else { ("<wp:wrapNone/>".to_string(), "distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"", 1) };
                 let from = |r: &Option<String>, d: &'static str| match r.as_deref() { Some("page") => "page", Some("margin") => "margin", _ => d };
                 let at = |a: &Option<String>, v: f32| match a.as_deref() { Some(a @ ("left" | "center" | "right" | "top" | "bottom")) => format!("<wp:align>{a}</wp:align>"), _ => format!("<wp:posOffset>{}</wp:posOffset>", emu(v)) };
                 let (behind, z) = (ob.wrap == "behind", (1000 + ob.z).max(0) as u32 * 1024 + n);
-                format!("<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"{z}\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{}\">{}</wp:positionH><wp:positionV relativeFrom=\"{}\">{}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/>{props}{pic}</wp:anchor>", behind as u8, from(&ob.rx, "column"), at(&ob.ax, ob.x), from(&ob.ry, "paragraph"), at(&ob.ay, ob.y))
+                format!("<wp:anchor {dist} simplePos=\"0\" relativeHeight=\"{z}\" behindDoc=\"{}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"{lap}\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"{}\">{}</wp:positionH><wp:positionV relativeFrom=\"{}\">{}</wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{props}{pic}</wp:anchor>", behind as u8, from(&ob.rx, "column"), at(&ob.ax, ob.x), from(&ob.ry, "paragraph"), at(&ob.ay, ob.y))
             }
             "left" | "right" | "block" => {
-                let close = (ob.poly.len() > 2).then(|| {
-                    let pts: String = ob.poly.iter().chain(ob.poly.first()).enumerate().map(|(i, (x, y))| format!("<wp:{} x=\"{}\" y=\"{}\"/>", if i == 0 { "start" } else { "lineTo" }, (x * 21600.0) as i64, (y * 21600.0) as i64)).collect();
-                    format!("<wp:wrapTight wrapText=\"bothSides\"><wp:wrapPolygon edited=\"1\">{pts}</wp:wrapPolygon></wp:wrapTight>")
-                });
+                let close = (ob.poly.len() > 2).then(|| polygon(&ob.poly));
                 let (align, wrap) = if ob.wrap == "block" { ("center", "<wp:wrapTopAndBottom/>".to_string()) } else { (ob.wrap.as_str(), close.unwrap_or("<wp:wrapSquare wrapText=\"bothSides\"/>".into())) };
                 format!("<wp:anchor distT=\"45720\" distB=\"45720\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" relativeHeight=\"{n}\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"0\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:align>{align}</wp:align></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{wrap}{props}{pic}</wp:anchor>")
             }
@@ -652,7 +788,7 @@ impl W<'_> {
         let total: f32 = t.cols.iter().sum();
         let c = t.color.as_deref().map(hex).unwrap_or("8A8F8C".into());
         let sz = eighths(t.lw, 0.5);
-        let line = |n: &str, show: bool| format!("<w:{n} w:val=\"{}\" w:sz=\"{sz}\" w:space=\"0\" w:color=\"{c}\"/>", if show { "single" } else { "nil" });
+        let line = |n: &str, show: bool| format!("<w:{n} w:val=\"{}\" w:sz=\"{sz}\" w:space=\"0\" w:color=\"{c}\"/>", if show { match t.bs.as_deref() { Some("dotted") => "dotted", Some("dashed") => "dashed", _ => "single" } } else { "nil" });
         let (outer, vert, horiz) = match t.border.as_deref() {
             Some("none") => (false, false, false),
             Some("lines") => (false, false, true),
@@ -662,9 +798,9 @@ impl W<'_> {
         let edge = outer || horiz;
         let _ = write!(
             o,
-            "<w:tbl><w:tblPr>{}<w:tblW w:w=\"{}\" w:type=\"dxa\"/><w:jc w:val=\"{}\"/>{}<w:tblBorders>{}{}{}{}{}{}</w:tblBorders><w:tblLayout w:type=\"fixed\"/>{}<w:tblLook w:val=\"0000\" w:firstRow=\"{}\" w:lastRow=\"{}\" w:firstColumn=\"{}\" w:lastColumn=\"0\" w:noHBand=\"{}\" w:noVBand=\"1\"/>{}</w:tblPr><w:tblGrid>",
+            "<w:tbl><w:tblPr>{}{}<w:tblW w:w=\"{}\" w:type=\"dxa\"/><w:jc w:val=\"{}\"/>{}<w:tblBorders>{}{}{}{}{}{}</w:tblBorders><w:tblLayout w:type=\"fixed\"/>{}<w:tblLook w:val=\"0000\" w:firstRow=\"{}\" w:lastRow=\"{}\" w:firstColumn=\"{}\" w:lastColumn=\"0\" w:noHBand=\"{}\" w:noVBand=\"1\"/>{}</w:tblPr><w:tblGrid>",
             t.ts.as_ref().map(|s| format!("<w:tblStyle w:val=\"{}\"/>", esc(s))).unwrap_or_default(),
-            tw(total), t.align.as_deref().unwrap_or("left"), t.il.map(|v| format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", tw(v))).unwrap_or_default(),
+            if t.rtl { "<w:bidiVisual/>" } else { "" }, tw(total), t.align.as_deref().unwrap_or("left"), t.il.map(|v| format!("<w:tblInd w:w=\"{}\" w:type=\"dxa\"/>", tw(v))).unwrap_or_default(),
             line("top", edge), line("left", outer), line("bottom", edge), line("right", outer), line("insideH", horiz), line("insideV", vert),
             margins("tblCellMar", if t.pad.len() == 4 { &t.pad } else { &[0.0, 5.4, 0.0, 5.4] }),
             t.header as u8, t.total as u8, t.firstcol as u8, !t.bands as u8, t.alt.as_ref().map(|a| format!("<w:tblDescription w:val=\"{}\"/>", esc(a))).unwrap_or_default()
@@ -679,11 +815,14 @@ impl W<'_> {
             o.push_str("<w:tr>");
             let h = t.rh.get(ri).copied().unwrap_or(0.0);
             let whole = t.ns.get(ri).copied().unwrap_or(false);
-            if h != 0.0 || whole || t.header && ri == 0 {
+            let top = t.header && ri < t.hr.unwrap_or(1).max(1) as usize;
+            let mark = t.rt.get(ri).map(|v| flagged(v, false)).unwrap_or_default();
+            if h != 0.0 || whole || top || !mark.is_empty() {
                 o.push_str("<w:trPr>");
                 if whole { o.push_str("<w:cantSplit/>"); }
                 if h != 0.0 { let _ = write!(o, "<w:trHeight w:val=\"{}\" w:hRule=\"{}\"/>", tw(h.abs()), if h < 0.0 { "exact" } else { "atLeast" }); }
-                if t.header && ri == 0 { o.push_str("<w:tblHeader/>"); }
+                if top { o.push_str("<w:tblHeader/>"); }
+                o.push_str(&mark);
                 o.push_str("</w:trPr>");
             }
             let mut cells = row.iter();
@@ -739,7 +878,7 @@ impl W<'_> {
 
     /// Headers and footers each carry their own relationships.
     fn margin_parts(&mut self, sec: &Sec) -> String {
-        let marks = self.d.page.watermark.is_some() || self.d.page.wmpic.is_some();
+        let marks = sec.page.watermark.is_some() || sec.page.wmpic.is_some();
         let (first, even) = (sec.page.first, self.d.even);
         let mut refs = String::new();
         self.sections += 1;
@@ -755,7 +894,7 @@ impl W<'_> {
             let mut x = String::new();
             self.blocks(blocks, &mut x);
             if matches!(blocks.last(), Some(Block::Table(_))) { x.push_str("<w:p/>"); }
-            if kind == "header" && marks { x.push_str(&self.watermark()); } else if x.is_empty() { x.push_str("<w:p/>"); }
+            if kind == "header" && marks { x.push_str(&self.watermark(&sec.page)); } else if x.is_empty() { x.push_str("<w:p/>"); }
             let own = std::mem::replace(&mut self.rels, saved);
             let tag = if kind == "header" { "hdr" } else { "ftr" };
             self.extra.push((format!("word/{name}"), format!("{HEAD}<w:{tag} {NS}>{x}</w:{tag}>").into_bytes(), Some(format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"))));
@@ -806,29 +945,38 @@ impl W<'_> {
         s + "</w:sectPr>"
     }
 
-    fn watermark(&mut self) -> String {
-        if let Some(p) = self.d.page.wmpic.clone() {
+    fn watermark(&mut self, page: &Page) -> String {
+        if let Some(p) = page.wmpic.clone() {
             let Some(id) = self.picture(None, &p.src) else { return "<w:p/>".into() };
             let n = self.next();
             return format!("<w:p><w:r><w:pict><v:shape id=\"WordPictureWatermark{n}\" o:spid=\"_x0000_s{}\" type=\"#_x0000_t75\" style=\"position:absolute;margin-left:0;margin-top:0;width:{}pt;height:{}pt;z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\"><v:imagedata r:id=\"{id}\" o:title=\"\"{}/></v:shape></w:pict></w:r></w:p>", 2048 + n, p.w, p.h, if p.wash { " gain=\"19661f\" blacklevel=\"22938f\"" } else { "" });
         }
-        let t = esc(self.d.page.watermark.as_deref().unwrap_or(""));
+        let t = esc(page.watermark.as_deref().unwrap_or(""));
         let n = self.next();
         let width = (t.chars().count() as f32 * 48.0).clamp(160.0, 460.0);
-        format!("<w:p><w:r><w:pict><v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\"><v:formulas><v:f eqn=\"sum #0 0 10800\"/><v:f eqn=\"prod #0 2 1\"/><v:f eqn=\"sum 21600 0 @1\"/><v:f eqn=\"sum 0 0 @2\"/><v:f eqn=\"sum 21600 0 @3\"/><v:f eqn=\"if @0 @3 0\"/><v:f eqn=\"if @0 21600 @1\"/><v:f eqn=\"if @0 0 @2\"/><v:f eqn=\"if @0 @4 21600\"/></v:formulas><v:path textpathok=\"t\" o:connecttype=\"rect\"/><v:textpath on=\"t\" fitshape=\"t\"/></v:shapetype><v:shape id=\"FoolscapWatermark{n}\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:{width}pt;height:92pt;rotation:315;z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" fillcolor=\"#d5d8d6\" stroked=\"f\"><v:textpath style=\"font-family:&quot;Calibri&quot;;font-size:1pt\" string=\"{t}\"/></v:shape></w:pict></w:r></w:p>")
+        let own = page.wmst.clone().unwrap_or_default();
+        let num = |k: &str, d: f32| own[k].as_f64().map(|v| v as f32).unwrap_or(d);
+        let (width, tall, turn, ink, see) = (num("w", width), num("h", 92.0), num("rot", 315.0), own["color"].as_str().unwrap_or("#d5d8d6").to_string(), num("see", 1.0));
+        let face = esc(own["font"].as_str().filter(|f| !f.is_empty()).unwrap_or("Calibri"));
+        let id = if own.is_object() { "PowerPlusWaterMarkObject" } else { "FoolscapWatermark" };
+        let fade = if see < 1.0 { format!("<v:fill opacity=\"{}f\"/>", (see * 65536.0).round() as i32) } else { String::new() };
+        format!("<w:p><w:r><w:pict><v:shapetype id=\"_x0000_t136\" coordsize=\"21600,21600\" o:spt=\"136\" adj=\"10800\" path=\"m@7,l@8,m@5,21600l@6,21600e\"><v:formulas><v:f eqn=\"sum #0 0 10800\"/><v:f eqn=\"prod #0 2 1\"/><v:f eqn=\"sum 21600 0 @1\"/><v:f eqn=\"sum 0 0 @2\"/><v:f eqn=\"sum 21600 0 @3\"/><v:f eqn=\"if @0 @3 0\"/><v:f eqn=\"if @0 21600 @1\"/><v:f eqn=\"if @0 0 @2\"/><v:f eqn=\"if @0 @4 21600\"/></v:formulas><v:path textpathok=\"t\" o:connecttype=\"rect\"/><v:textpath on=\"t\" fitshape=\"t\"/></v:shapetype><v:shape id=\"{id}{n}\" type=\"#_x0000_t136\" style=\"position:absolute;margin-left:0;margin-top:0;width:{width}pt;height:{tall}pt;rotation:{turn};z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin\" o:allowincell=\"f\" fillcolor=\"{ink}\" stroked=\"f\">{fade}<v:textpath style=\"font-family:&quot;{face}&quot;;font-size:1pt\" string=\"{t}\"/></v:shape></w:pict></w:r></w:p>")
     }
 
     fn notes_part(&mut self, kind: &str) -> (String, String) {
         let saved = std::mem::take(&mut self.rels);
-        let mut x = format!("{HEAD}<w:{kind}s {NS}><w:{kind} w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}><w:{kind} w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>");
+        let flat = "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>";
+        let mut x = format!("{HEAD}<w:{kind}s {NS}><w:{kind} w:type=\"separator\" w:id=\"-1\"><w:p>{flat}<w:r><w:separator/></w:r></w:p></w:{kind}><w:{kind} w:type=\"continuationSeparator\" w:id=\"0\"><w:p>{flat}<w:r><w:continuationSeparator/></w:r></w:p></w:{kind}>");
         let d = self.d;
         for (id, n) in self.notes.clone() {
             let Some(note) = d.notes.get(&id) else { continue };
             if (note.kind == "endnote") != (kind == "endnote") {
                 continue;
             }
-            let _ = write!(x, "<w:{kind} w:id=\"{n}\"><w:p><w:pPr><w:pStyle w:val=\"NoteText\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"NoteReference\"/></w:rPr><w:{kind}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>");
+            let style = esc(note.style.as_deref().filter(|s| d.styles.iter().any(|x| x.id == *s && !x.ch)).or(d.styles.iter().find(|s| s.name == "footnote text").map(|s| s.id.as_str())).unwrap_or("NoteText"));
+            let _ = write!(x, "<w:{kind} w:id=\"{n}\"><w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"NoteReference\"/></w:rPr><w:{kind}Ref/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>");
             for r in &note.runs {
+                if r.br.as_deref() == Some("para") { let _ = write!(x, "</w:p><w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>"); continue }
                 self.run(r, &mut x);
             }
             let _ = write!(x, "</w:p></w:{kind}>");
@@ -876,11 +1024,15 @@ fn table_style(t: &TStyle) -> String {
         format!("<w:tblStylePr w:type=\"{kind}\"><w:rPr>{}{}</w:rPr><w:tcPr>{}</w:tcPr></w:tblStylePr>", if bold { "<w:b/><w:bCs/>" } else { "" },
             ink.as_ref().map(|c| format!("<w:color w:val=\"{}\"/>", hex(c))).unwrap_or_default(), fill.as_ref().map(|c| format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(c))).unwrap_or_default())
     };
-    format!("<w:style w:type=\"table\" w:styleId=\"{}\"><w:name w:val=\"{}\"/><w:tblPr><w:tblStyleRowBandSize w:val=\"1\"/><w:tblBorders>{}{}{}{}{}{}</w:tblBorders></w:tblPr>{}{}{}{}</w:style>", esc(&t.id), esc(&t.name),
+    format!("<w:style w:type=\"table\" w:styleId=\"{}\"><w:name w:val=\"{}\"/><w:tblPr><w:tblStyleRowBandSize w:val=\"1\"/><w:tblBorders>{}{}{}{}{}{}</w:tblBorders></w:tblPr>{}{}{}{}{}</w:style>", esc(&t.id), esc(&t.name),
         line("top", o || h), line("left", o), line("bottom", o || h), line("right", o), line("insideH", h), line("insideV", v),
-        part("firstRow", &t.hf, &t.hc, t.hb), part("lastRow", &t.tf, &t.tc, t.tb), part("firstCol", &None, &None, t.fb), part("band1Horz", &t.bf, &None, false))
+        part("firstRow", &t.hf, &t.hc, t.hb), part("lastRow", &t.tf, &t.tc, t.tb), part("firstCol", &None, &None, t.fb), part("band1Horz", &t.bf, &None, false), part("band2Horz", &t.bf2, &None, false))
 }
-fn styles(d: &Doc) -> String {
+/// The list a style's paragraphs belong to: its number, kind and level.
+fn style_list(s: &Style) -> Option<(u32, &str, u64)> { let v = s.num.as_ref()?; Some((v["lid"].as_u64()? as u32, v["list"].as_str()?, v["lvl"].as_u64().unwrap_or(0).min(8))) }
+fn list_at(lists: &[(u32, String)], d: &Doc, lid: u32, kind: &str) -> Option<usize> { let own = d.lists.contains_key(&lid.to_string()); lists.iter().position(|x| x.0 == lid && (own || x.1 == kind)) }
+
+fn styles(d: &Doc, lists: &[(u32, String)]) -> String {
     let normal = d.styles.iter().find(|s| s.id == "Normal").cloned().unwrap_or_default();
     let font = esc(normal.font.as_deref().unwrap_or("Calibri"));
     let size = (normal.size.unwrap_or(11.0) * 2.0).round() as i32;
@@ -906,6 +1058,7 @@ fn styles(d: &Doc) -> String {
         let next = if let Some(n) = s.next.as_ref().filter(|n| known(n)) { format!("<w:next w:val=\"{}\"/>", esc(n)) } else if s.ol.is_some() || s.id == "Title" || s.id == "Subtitle" { "<w:next w:val=\"Normal\"/>".into() } else { String::new() };
         let mut p = String::new();
         if s.kn.unwrap_or(s.ol.is_some()) { p += "<w:keepNext/>"; }
+        if let Some((lid, k, l)) = style_list(s) { if let Some(n) = list_at(lists, d, lid, k) { let _ = write!(p, "<w:numPr>{}<w:numId w:val=\"{}\"/></w:numPr>", if l > 0 { format!("<w:ilvl w:val=\"{l}\"/>") } else { String::new() }, n + 1); } }
         if let Some(b) = &s.bd { p += &borders(b, "auto", None, None, None); }
         if let Some(c) = &s.shade { let _ = write!(p, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>", hex(c)); }
         p += &spacing(s.sb, s.sa, s.lh, None, None);
@@ -919,7 +1072,7 @@ fn styles(d: &Doc) -> String {
         if let Some(z) = s.size { let z = (z * 2.0).round() as i32; let _ = write!(r, "<w:sz w:val=\"{z}\"/><w:szCs w:val=\"{z}\"/>"); }
         let _ = write!(x, "<w:style w:type=\"paragraph\"{} w:styleId=\"{}\"><w:name w:val=\"{}\"/>{base}{next}<w:qFormat/><w:pPr>{p}</w:pPr><w:rPr>{r}</w:rPr></w:style>", if s.id == "Normal" { " w:default=\"1\"" } else { "" }, esc(&s.id), esc(&name(s)));
     }
-    if !d.styles.iter().any(|s| s.id == "NoteText") {
+    if !d.styles.iter().any(|s| s.id == "NoteText" || s.name == "footnote text") {
         x += "<w:style w:type=\"paragraph\" w:styleId=\"NoteText\"><w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr><w:rPr><w:sz w:val=\"18\"/><w:szCs w:val=\"18\"/></w:rPr></w:style>";
     }
     for t in &d.tstyles { x += &table_style(t); }
@@ -970,8 +1123,13 @@ fn numbering(lists: &[(u32, String)], d: &Doc, media: &mut Vec<(String, Vec<u8>)
             let t = if me.is_some_and(|v| v.pic.is_some()) { "\u{f0b7}".into() } else { t };
             let pic = me.and_then(|v| v.pic.as_deref()).and_then(|p| pics.iter().position(|q| *q == p)).map(|i| format!("<w:lvlPicBulletId w:val=\"{i}\"/>")).unwrap_or_default();
             let mark = me.and_then(|v| v.font.as_ref()).map(|f| format!("<w:rPr><w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\" w:cs=\"{0}\" w:hint=\"default\"/></w:rPr>", esc(f)));
+            let mark = match (me.and_then(|v| v.b), mark) { (Some(b), m) => Some(format!("<w:rPr>{}{}{}</w:rPr>", m.unwrap_or_default().replace("<w:rPr>", "").replace("</w:rPr>", ""), on("b", Some(b)), on("bCs", Some(b)))), (_, m) => m };
+            let (il, hang) = (me.and_then(|v| v.il).map(tw).unwrap_or(720 + 720 * l as i32), me.and_then(|v| v.fi).map(|v| -tw(v)).unwrap_or(if kind == "multi" { 360 + 144 * l as i32 } else { 360 }));
+            let ps = d.styles.iter().find(|s| style_list(s).is_some_and(|(a, k, v)| v == l as u64 && list_at(lists, d, a, k) == Some(i))).map(|s| format!("<w:pStyle w:val=\"{}\"/>", esc(&s.id))).unwrap_or_default();
+            let lgl = if me.is_some_and(|v| v.lgl) { "<w:isLgl/>" } else { "" };
+            let ind = if hang < 0 { format!("w:firstLine=\"{}\"", -hang) } else { format!("w:hanging=\"{hang}\"") };
             let font = if !pic.is_empty() { "<w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/></w:rPr>" } else if let Some(m) = &mark { m.as_str() } else if kind == "check" { "<w:rPr><w:rFonts w:ascii=\"Segoe UI Symbol\" w:hAnsi=\"Segoe UI Symbol\"/></w:rPr>" } else { "" };
-            let _ = write!(x, "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{f}\"/><w:lvlText w:val=\"{t}\"/>{pic}<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{}\" w:hanging=\"{}\"/></w:pPr>{font}</w:lvl>", 720 + 720 * l, if kind == "multi" { 360 + 144 * l } else { 360 });
+            let _ = write!(x, "<w:lvl w:ilvl=\"{l}\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{f}\"/>{ps}{lgl}<w:lvlText w:val=\"{t}\"/>{pic}<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"{il}\" {ind}/></w:pPr>{font}</w:lvl>");
         }
         x += "</w:abstractNum>";
     }
@@ -996,24 +1154,27 @@ fn settings(d: &Doc) -> String {
     if d.page.hyphen { x += "<w:autoHyphenation/>"; }
     if d.even { x += "<w:evenAndOddHeaders/>"; }
     let add = if d.addsp { "<w:doNotUseHTMLParagraphAutoSpacing/>" } else { "" };
-    x + "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr><w:endnotePr><w:endnote w:id=\"-1\"/><w:endnote w:id=\"0\"/></w:endnotePr><w:compat>" + add + "<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>"
+    let end = if d.endsec { "<w:pos w:val=\"sectEnd\"/>" } else { "" };
+    x + "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr><w:endnotePr>" + end + "<w:endnote w:id=\"-1\"/><w:endnote w:id=\"0\"/></w:endnotePr><w:compat>" + add + "<w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>"
 }
 
 fn comments(d: &Doc) -> String {
     let mut x = format!("{HEAD}<w:comments {NS}>");
-    for (i, c) in d.comments.iter().enumerate() {
-        let initials: String = c.a.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect();
-        let _ = write!(x, "<w:comment w:id=\"{i}\" w:author=\"{}\" w:initials=\"{}\"{}>", esc(&c.a), esc(&initials), if c.d.is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(&c.d)) });
-        for t in c.t.lines() {
-            let _ = write!(x, "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(t));
-        }
-        for r in &c.replies {
-            let _ = write!(x, "<w:p><w:r><w:t xml:space=\"preserve\">{}: {}</w:t></w:r></w:p>", esc(&r.a), esc(&r.t));
-        }
-        if c.t.is_empty() && c.replies.is_empty() {
-            x += "<w:p/>";
+    let ids = reply_ids(d);
+    let mut one = |n: usize, a: &str, when: &str, t: &str| {
+        let initials: String = a.split_whitespace().filter_map(|w| w.chars().next()).take(3).collect();
+        let _ = write!(x, "<w:comment w:id=\"{n}\" w:author=\"{}\" w:initials=\"{}\"{}>", esc(a), esc(&initials), if when.is_empty() { String::new() } else { format!(" w:date=\"{}\"", esc(when)) });
+        let l: Vec<&str> = t.lines().collect();
+        for (i, t) in if l.is_empty() { vec![""] } else { l.clone() }.iter().enumerate() {
+            // The last paragraph is the one that threads go by.
+            let id = if i + 1 >= l.len() { format!(" w14:paraId=\"{}\"", para_id(n)) } else { String::new() };
+            let _ = write!(x, "<w:p{id}><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(t));
         }
         x += "</w:comment>";
+    };
+    for (i, c) in d.comments.iter().enumerate() {
+        one(i, &c.a, &c.d, &c.t);
+        for (r, n) in c.replies.iter().zip(&ids[&i]) { one(*n, &r.a, &r.d, &r.t); }
     }
     x + "</w:comments>"
 }

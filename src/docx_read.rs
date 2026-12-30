@@ -144,6 +144,15 @@ struct Props {
     ls: Option<f32>,
     ol: Option<u8>,
     num: Option<(u32, u8)>,
+    /// Tab stops taken away, and whether hyphens are off.
+    clear: Vec<f32>,
+    nh: Option<bool>,
+}
+fn tabs_over(base: &[Tab], s: &Props) -> Vec<Tab> {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.3;
+    let mut v: Vec<Tab> = base.iter().filter(|t| !s.clear.iter().any(|c| near(*c, t.p)) && !s.p.tabs.iter().any(|x| near(x.p, t.p))).chain(&s.p.tabs).cloned().collect();
+    v.sort_by(|a, b| a.p.total_cmp(&b.p));
+    v
 }
 macro_rules! over {
     ($d:expr, $s:expr, $($f:ident),*) => { $( if $s.$f.is_some() { $d.$f = $s.$f.clone(); } )* };
@@ -155,8 +164,8 @@ fn merge(d: &mut Props, s: &Props) {
     merge_run(&mut d.r, &s.r);
     if s.p.lh.is_some() || s.p.lp.is_some() || s.p.la.is_some() { (d.p.lh, d.p.lp, d.p.la) = (None, None, None) }
     over!(d.p, s.p, align, rtl, il, ir, fi, sb, sa, lh, lp, la, shade, bd, bds, bdw, bdc, bdp, kn, kl, wc, cs);
-    if !s.p.tabs.is_empty() { d.p.tabs = s.p.tabs.clone(); }
-    over!(d, s, ls, ol, num);
+    if !s.p.tabs.is_empty() || !s.clear.is_empty() { d.p.tabs = tabs_over(&d.p.tabs, s); }
+    over!(d, s, ls, ol, num, nh);
 }
 
 struct StyleDef {
@@ -190,6 +199,13 @@ struct R<'a> {
     mark: Option<String>,
     markpic: Option<Box<WmPic>>,
     controls: u32,
+    /// Places the document points to, bookmarks still open, and ones waiting for a paragraph.
+    refs: std::collections::HashSet<String>,
+    marks: HashMap<String, String>,
+    wait: Vec<Run>,
+    in_head: bool,
+    markst: Option<Value>,
+    last_mark: (Option<String>, Option<Value>, Option<Box<WmPic>>),
     sections: usize,
     /// Headers and footers of the section before, which the next one repeats unless it has its own.
     margins: Sec,
@@ -213,7 +229,7 @@ struct Field {
 enum FieldKind { #[default] Inline, Gen, Link(String) }
 
 /// Format, text, left indent, first line, first number, marker font.
-type Lvl = (String, String, f32, f32, u32, Option<String>, Option<String>);
+type Lvl = (String, String, f32, f32, u32, Option<String>, Option<String>, bool, Option<bool>);
 
 pub struct Loaded {
     pub doc: Doc,
@@ -240,7 +256,7 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
     }
     let mut r = R {
         z, defaults: Props::default(), styles: HashMap::new(), default_style: "Normal".into(), compat: 12.0, fonts, nums: HashMap::new(), lists: BTreeMap::new(), tables: vec![], toc_depth: None,
-        rel: rel.clone(), objs: BTreeMap::new(), own_objs: BTreeMap::new(), theme: HashMap::new(), types: HashMap::new(), mark: None, markpic: None, controls: 0, sections: 0, margins: Sec::default(), by_target: HashMap::new(), note_kind: HashMap::new(),
+        rel: rel.clone(), objs: BTreeMap::new(), own_objs: BTreeMap::new(), theme: HashMap::new(), types: HashMap::new(), mark: None, markpic: None, controls: 0, refs: Default::default(), marks: HashMap::new(), wait: vec![], in_head: false, markst: None, last_mark: Default::default(), sections: 0, margins: Sec::default(), by_target: HashMap::new(), note_kind: HashMap::new(),
         used: vec!["Normal".into()], open_cm: vec![], lost: BTreeMap::new(), field: vec![], gen: None,
     };
     let mut d = Doc::default();
@@ -259,7 +275,13 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
         if let Some(x) = xml_part(&mut r.z, &format!("customXml/item{i}.xml")) {
             if x.name == "foolscap" {
                 own = serde_json::from_str(&x.text()).ok();
+                continue;
             }
+            let Some(rel) = rels(&mut r.z, "customXml", &format!("item{i}.xml")).into_values().find(|r| r.0 == "customXmlProps") else { continue };
+            let props = format!("customXml/{}", rel.1.rsplit('/').next().unwrap_or(""));
+            let (Some(a), Some(b)) = (part(&mut r.z, &format!("customXml/item{i}.xml")), part(&mut r.z, &props)) else { continue };
+            let id = xml_part(&mut r.z, &props).and_then(|p| p.at("ds:itemID").map(String::from)).unwrap_or_default();
+            if let (Ok(xml), Ok(props)) = (String::from_utf8(a), String::from_utf8(b)) { d.stores.push(Store { id, xml, props }) }
         }
     }
     if let Some(v) = &own {
@@ -277,6 +299,8 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
     }
 
     unkept(&document, &mut r.lost);
+    pointed(&document, &mut r.refs);
+    for f in rel.values().filter(|r| r.0 == "header" || r.0 == "footer" || r.0 == "footnotes") { if let Some(x) = xml_part(&mut r.z, &resolve(&f.1)) { pointed(&x, &mut r.refs) } }
     let names: Vec<String> = r.z.file_names().map(String::from).collect();
     for (p, what) in [("_xmlsignatures/", "digital signatures"), ("word/activeX/", "ActiveX controls"), ("docProps/custom.xml", "custom properties"), ("word/webextensions/", "add-ins")] {
         if names.iter().any(|n| n.starts_with(p)) { r.lose(what) }
@@ -305,6 +329,7 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
         d.page.color = color(c.at("w:color"));
     }
     if let Some(s) = target("settings").and_then(|t| xml_part(&mut r.z, &t)) {
+        d.endsec = s.get("w:endnotePr").and_then(|e| e.get("w:pos")).and_then(|p| p.val()) == Some("sectEnd");
         d.track = s.flag("w:trackRevisions").unwrap_or(false);
         d.page.hyphen = s.flag("w:autoHyphenation").unwrap_or(false);
         if let Some(p) = s.get("w:documentProtection").filter(|p| matches!(p.at("w:enforcement"), Some("1" | "true"))) {
@@ -331,12 +356,12 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
                 }
                 let mut b = vec![];
                 r.blocks(n, &mut b);
-                let mut runs = vec![];
+                let (mut runs, mut style, mut nh) = (vec![], None, false);
                 for b in b {
                     if let Block::P(p) = b {
                         if !runs.is_empty() {
-                            runs.push(Run { br: Some("line".into()), ..Default::default() });
-                        }
+                            runs.push(Run { br: Some("para".into()), ..Default::default() });
+                        } else { style = p.style.clone(); nh = p.nh; }
                         runs.extend(p.runs);
                     }
                 }
@@ -344,11 +369,14 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
                     f.t = f.t.trim_start().into();
                 }
                 runs.retain(|r| *r != Run::default());
-                d.notes.insert(id, Note { kind: kind.into(), runs });
+                d.notes.insert(id, Note { kind: kind.into(), style, nh, runs });
             }
         }
     }
-    // Comments
+    // Comments. Replies are comments of their own that name the one they answer.
+    let more: HashMap<String, (Option<String>, bool)> = rel.values().find(|r| r.0.ends_with("/commentsExtended")).map(|r| resolve(&r.1)).and_then(|t| xml_part(&mut r.z, &t)).map(|x| x.els().filter_map(|e| Some((e.at("w15:paraId")?.to_uppercase(), (e.at("w15:paraIdParent").map(|p| p.to_uppercase()), matches!(e.at("w15:done"), Some("1" | "true")))))).collect()).unwrap_or_default();
+    let threaded = !more.is_empty();
+    let mut by_para: HashMap<String, usize> = HashMap::new();
     if let Some(x) = target("comments").and_then(|t| xml_part(&mut r.z, &t)) {
         for c in x.els() {
             let mut t = vec![];
@@ -358,8 +386,19 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
                 }
             }
             paras(c, &mut t);
-            d.comments.push(Comment { id: c.at("w:id").unwrap_or("").into(), a: c.at("w:author").unwrap_or("").into(), d: c.at("w:date").unwrap_or("").into(), t: t.join("\n"), ..Default::default() });
+            let mut ps = vec![]; c.all("w:p", &mut ps);
+            let pid = ps.last().and_then(|p| p.at("w14:paraId")).unwrap_or("").to_uppercase();
+            let (up, done) = more.get(&pid).cloned().unwrap_or_default();
+            if let Some(i) = up.and_then(|u| by_para.get(&u).copied()) {
+                by_para.insert(pid, i);
+                d.comments[i].replies.push(Reply { a: c.at("w:author").unwrap_or("").into(), d: c.at("w:date").unwrap_or("").into(), t: t.join("\n") });
+                continue;
+            }
+            by_para.insert(pid, d.comments.len());
+            d.comments.push(Comment { id: c.at("w:id").unwrap_or("").into(), a: c.at("w:author").unwrap_or("").into(), d: c.at("w:date").unwrap_or("").into(), t: t.join("\n"), done, ..Default::default() });
         }
+        let known: Vec<String> = d.comments.iter().map(|c| c.id.clone()).collect();
+        keep_comments(&mut d.blocks, &known);
     }
     if let Some(c) = xml_part(&mut r.z, "docProps/core.xml") {
         let g = |n: &str| c.get(n).map(|e| e.text()).unwrap_or_default();
@@ -368,9 +407,9 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
     if let Some(mut v) = own {
         d.extra = v["extra"].take();
         d.meta.label = v["label"].as_str().unwrap_or("").into();
-        d.page.watermark = v["watermark"].as_str().map(Into::into);
+        if r.last_mark.0.is_none() && !d.blocks.iter().any(|b| matches!(b, Block::P(p) if p.sec.as_ref().is_some_and(|s| s.page.watermark.is_some()))) { d.page.watermark = v["watermark"].as_str().map(Into::into); }
         // The full comment threads, matched by position.
-        if let Ok(cs) = serde_json::from_value::<Vec<Comment>>(v["comments"].take()) {
+        if let Some(cs) = serde_json::from_value::<Vec<Comment>>(v["comments"].take()).ok().filter(|_| !threaded) {
             for (c, o) in d.comments.iter_mut().zip(cs) {
                 if c.a == o.a && c.t.starts_with(&o.t) {
                     let id = std::mem::take(&mut c.id);
@@ -381,8 +420,6 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
     } else if let Some(n) = r.toc_depth {
         d.extra = serde_json::json!({ "tocDepth": n });
     }
-    if d.page.watermark.is_none() { d.page.watermark = r.mark.take(); }
-    d.page.wmpic = r.markpic.take();
     if !d.even { d.hdr2.clear(); d.ftr2.clear(); }
     if part(&mut r.z, "word/vbaProject.bin").is_some() {
         r.lost.insert("macro project", 1);
@@ -398,6 +435,7 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
                 if look.hf.is_none() { look.hf = l.hf.clone() }
                 if look.hc.is_none() { look.hc = l.hc.clone() }
                 if look.bf.is_none() { look.bf = l.bf.clone() }
+                if look.bf2.is_none() { look.bf2 = l.bf2.clone() }
                 if look.tf.is_none() { look.tf = l.tf.clone() }
                 if look.tc.is_none() { look.tc = l.tc.clone() }
                 if look.color.is_none() { look.color = l.color.clone() }
@@ -427,8 +465,13 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
         let tidy = |x: Option<String>| x.map(|b| if b == r.default_style { "Normal".to_string() } else { b }).filter(|b| b != "Normal" && *b != id);
         let mut f = r.defaults.clone();
         merge(&mut f, &r.resolve_style(&raw));
+        let num = f.num.filter(|n| n.0 != 0).and_then(|(id, lvl)| r.nums.get(&id).and_then(|m| m.get(&lvl)).map(|l| {
+            let (kind, dl, df) = (list_kind(&l.0, &l.1, lvl), 36.0 + 36.0 * lvl as f32, -18.0);
+            let (il, fi) = (f.p.il.unwrap_or(l.2), f.p.fi.unwrap_or(l.3));
+            serde_json::json!({ "list": kind, "lvl": lvl, "lid": id, "il": ((il - dl).abs() > 0.5).then_some(il), "fi": ((fi - df).abs() > 0.5).then_some(fi) })
+        }));
         d.styles.push(Style {
-            name: r.styles.get(&raw).map(|s| s.name.clone()).unwrap_or(id.clone()),
+            num, name: r.styles.get(&raw).map(|s| s.name.clone()).unwrap_or(id.clone()),
             id: id.clone(), font: f.r.font, size: f.r.size.or(Some(10.0)), b: f.r.b, i: f.r.i, color: f.r.color, caps: f.r.caps, ls: f.ls,
             align: f.p.align, il: f.p.il, ir: f.p.ir, fi: f.p.fi, sb: f.p.sb.or(Some(0.0)), sa: f.p.sa.or(Some(0.0)),
             lh: f.p.lh.or(Some(1.0)), shade: f.p.shade, bd: f.p.bd, ol: f.ol.filter(|o| *o < 9), kn: f.p.kn.filter(|k| *k != f.ol.is_some_and(|o| o < 9)), based: tidy(based), next: next.map(|n| if n == r.default_style { "Normal".into() } else { n }).filter(|n| !(n == "Normal" && (f.ol.is_some() || raw == "Title" || raw == "Subtitle"))), ..Default::default()
@@ -469,7 +512,6 @@ fn unkept(e: &El, lost: &mut std::collections::BTreeMap<&'static str, usize>) {
         let what = match k.name.as_str() {
             // Kept whole, whatever is inside.
             "w:drawing" | "w:pict" | "w:object" | "mc:AlternateContent" => continue,
-            "w:ruby" => "reading guides over letters",
             "w:permStart" => "editing permissions",
             "w:altChunk" => "a whole file placed inside this one",
             "w:subDoc" => "linked subdocuments",
@@ -482,9 +524,7 @@ fn unkept(e: &El, lost: &mut std::collections::BTreeMap<&'static str, usize>) {
             "w:cellIns" | "w:cellDel" | "w:tblPrChange" | "w:trPrChange" | "w:tcPrChange" => "tracked changes to tables",
             "w:sectPrChange" => "tracked changes to page setup",
             "w:tblpPr" => "text flowing around tables",
-            "w:bidiVisual" => "right-to-left tables",
             "w:ffData" => "old-style form fields",
-            "w:dataBinding" => "links between form fields and stored data",
             "w15:repeatingSection" => "repeating form sections",
             _ => { unkept(k, lost); continue }
         };
@@ -572,8 +612,9 @@ impl R<'_> {
         p.wc = e.flag("w:widowControl");
         p.cs = e.flag("w:contextualSpacing");
         p.nl = e.flag("w:suppressLineNumbers") == Some(true);
-        p.nh = e.flag("w:suppressAutoHyphens") == Some(true);
+        o.nh = e.flag("w:suppressAutoHyphens");
         if let Some(t) = e.get("w:tabs") {
+            o.clear = t.els().filter(|t| t.val() == Some("clear")).filter_map(|t| t.num("w:pos")).map(pt).collect();
             p.tabs = t.els().filter(|t| !matches!(t.val(), Some("clear" | "num"))).map(|t| Tab {
                 p: pt(t.num("w:pos").unwrap_or(0.0)),
                 a: t.val().map(|v| match v { "end" => "right", "start" => "left", v => v }).filter(|v| *v != "left").map(Into::into),
@@ -618,6 +659,7 @@ impl R<'_> {
                         Some("lastRow") => (l.tf, l.tc, l.tb) = (fill, ink, bold),
                         Some("firstCol") => l.fb = bold,
                         Some("band1Horz") => l.bf = fill,
+                        Some("band2Horz") => l.bf2 = fill,
                         _ => {}
                     }
                 }
@@ -660,7 +702,7 @@ impl R<'_> {
                 let g = |t: &str| l.get(t).and_then(|v| v.val()).unwrap_or("").to_string();
                 let ind = l.get("w:pPr").map(|p| self.para_props(p).p).unwrap_or_default();
                 m.insert(l.at("w:ilvl").and_then(|v| v.parse().ok()).unwrap_or(0), (g("w:numFmt"), g("w:lvlText"), ind.il.unwrap_or(36.0), ind.fi.unwrap_or(-18.0),
-                    g("w:start").parse().unwrap_or(1), l.get("w:rPr").and_then(|r| r.get("w:rFonts")).and_then(|f| f.at("w:ascii")).map(Into::into), pics.get(&g("w:lvlPicBulletId")).cloned()));
+                    g("w:start").parse().unwrap_or(1), l.get("w:rPr").and_then(|r| r.get("w:rFonts")).and_then(|f| f.at("w:ascii")).map(Into::into), pics.get(&g("w:lvlPicBulletId")).cloned(), l.flag("w:isLgl") == Some(true), l.get("w:rPr").and_then(|r| r.flag("w:b"))));
             }
             abs.insert(a.at("w:abstractNumId").unwrap_or("").into(), m);
         }
@@ -688,7 +730,7 @@ impl R<'_> {
         p.src(&mut raw);
         let v = |n: &str| find(n).and_then(|e| e.val()).unwrap_or("");
         serde_json::json!({ "i": self.controls, "t": t, "title": v("w:alias"), "tag": v("w:tag"), "items": items, "raw": raw, "ph": find("w:showingPlcHdr").is_some(),
-            "on": find("w14:checkbox").and_then(|c| c.get("w14:checked")).is_some_and(|c| matches!(c.at("w14:val"), Some("1" | "true"))), "fmt": find("w:date").and_then(|d| d.get("w:dateFormat")).and_then(|f| f.val()) })
+            "on": find("w14:checkbox").and_then(|c| c.get("w14:checked")).is_some_and(|c| matches!(c.at("w14:val"), Some("1" | "true"))), "lock": find("w:lock").and_then(|l| l.val()), "bind": find("w:dataBinding").map(|b| format!("{}|{}", b.at("w:storeItemID").unwrap_or(""), b.at("w:xpath").unwrap_or(""))), "fmt": find("w:date").and_then(|d| d.get("w:dateFormat")).and_then(|f| f.val()) })
     }
     fn blocks(&mut self, e: &El, out: &mut Vec<Block>) {
         for k in e.els() {
@@ -706,6 +748,8 @@ impl R<'_> {
                     }
                 }
                 "w:ins" | "w:smartTag" | "w:customXml" => self.blocks(k, out),
+                "w:bookmarkStart" => { let mut v = vec![]; self.mark_at(k, &mut v); self.wait.append(&mut v); }
+                "w:bookmarkEnd" => { let mut v = vec![]; self.mark_at(k, &mut v); match out.last_mut() { Some(Block::P(p)) => p.runs.append(&mut v), _ => self.wait.append(&mut v) } }
                 _ => {}
             }
         }
@@ -722,6 +766,14 @@ impl R<'_> {
             self.used.push(sid.clone());
         }
         let mut p = direct.p.clone();
+        p.tabs = tabs_over(&st.p.tabs, &direct);
+        p.top0 = p.pb && p.sb.or(st.p.sb).unwrap_or(0.0) > 0.0;
+        p.nh = direct.nh.or(st.nh).or(self.defaults.nh) == Some(true);
+        if let Some(m) = ppr.get("w:rPr") {
+            for (n, k, mv) in [("w:ins", "ins", false), ("w:moveTo", "ins", true), ("w:del", "del", false), ("w:moveFrom", "del", true)] {
+                if let Some(c) = m.get(n) { p.pm.get_or_insert_with(|| serde_json::json!({}))[k] = tracked(c, mv); }
+            }
+        }
         if sid != "Normal" {
             p.style = Some(sid);
         }
@@ -733,9 +785,9 @@ impl R<'_> {
                 if !self.lists.contains_key(&id.to_string()) {
                     let m = &self.nums[&id];
                     let symbol = |t: &str| t.chars().any(|c| ('\u{f000}'..='\u{f0ff}').contains(&c));
-                    let odd = m.iter().any(|(i, l)| { if l.6.is_some() { return true } let (a, b) = crate::docx_write::level(kind, *i as usize); l.4 != 1 || (*i == lvl && (a != l.0 || b != l.1) && !symbol(&l.1) && !(l.0 == "bullet" && l.1 == "o")) });
+                    let odd = m.iter().any(|(i, l)| { if l.6.is_some() || l.7 || l.8.is_some() { return true } let (a, b) = crate::docx_write::level(kind, *i as usize); l.4 != 1 || (*i == lvl && (a != l.0 || b != l.1) && !symbol(&l.1) && !(l.0 == "bullet" && l.1 == "o")) });
                     if odd {
-                        let v = (0..9u8).map(|i| m.get(&i).map(|l| Level { f: l.0.clone(), t: if symbol(&l.1) { crate::docx_write::level("bullet", i as usize).1 } else { l.1.clone() }, s: (l.4 != 1).then_some(l.4), font: l.5.clone().filter(|_| !symbol(&l.1) && l.0 == "bullet"), pic: l.6.clone() }).unwrap_or_default()).collect();
+                        let v = (0..9u8).map(|i| m.get(&i).map(|l| Level { f: l.0.clone(), t: if symbol(&l.1) { crate::docx_write::level("bullet", i as usize).1 } else { l.1.clone() }, s: (l.4 != 1).then_some(l.4), font: l.5.clone().filter(|_| !symbol(&l.1) && l.0 == "bullet"), pic: l.6.clone(), lgl: l.7, b: l.8, il: Some(l.2), fi: Some(l.3) }).unwrap_or_default()).collect();
                         self.lists.insert(id.to_string(), v);
                     }
                 }
@@ -744,7 +796,7 @@ impl R<'_> {
                 let (il, fi) = (p.il.unwrap_or(il), p.fi.unwrap_or(fi));
                 let (dl, df) = (36.0 + 36.0 * lvl as f32, -18.0);
                 p.il = ((il - dl).abs() > 0.5).then_some(il);
-                p.fi = ((fi - df).abs() > 0.5 && p.list.as_deref() != Some("multi")).then_some(fi);
+                p.fi = ((fi - df).abs() > 0.5 && !(kind == "multi" && (fi - df + 7.2 * lvl as f32).abs() < 0.5 && (il - dl).abs() < 0.5)).then_some(fi);
             }
         }
         if p.rtl.or(st.p.rtl).or(self.defaults.p.rtl) == Some(true) {
@@ -765,23 +817,24 @@ impl R<'_> {
             p.sec = Some(Box::new(self.section(s, &rel)));
         }
         let gen_start = self.gen.as_ref().map(|g| g.0.clone());
-        let mut runs = vec![];
+        let mut runs = std::mem::take(&mut self.wait);
         self.inline(e, &Run::default(), &mut runs);
         p.gen = gen_start.or(self.gen.as_ref().map(|g| g.0.clone())).or_else(|| runs.iter().find_map(|r| r.f.as_ref()?.strip_prefix("\u{1}").map(String::from)));
-        if p.gen.is_some() { p.tabs.clear(); }
+        if p.gen.is_some() && !(p.style.as_ref().is_some_and(|s| s != "Normal") && p.tabs.iter().any(|t| t.a.as_deref() == Some("right"))) { p.tabs.clear(); }
         runs.retain(|r| !r.f.as_deref().unwrap_or("").starts_with('\u{1}'));
 
         // A drop cap comes back together with the paragraph it belongs to.
         if let Some(f) = ppr.get("w:framePr").filter(|f| f.at("w:dropCap").is_some_and(|d| d != "none")) {
             let t: String = runs.iter().map(|r| r.t.as_str()).collect();
-            out.push(Block::P(Para { drop: Some(f.at("w:lines").and_then(|l| l.parse().ok()).unwrap_or(3)), gen: Some("\u{1}drop".into()), runs: vec![Run { t, ..Default::default() }], ..Default::default() }));
+            out.push(Block::P(Para { drop: Some(f.at("w:lines").and_then(|l| l.parse().ok()).unwrap_or(3)), gen: Some("\u{1}drop".into()), dst: runs.first().map(|r| serde_json::json!({ "color": r.color, "size": r.size, "pos": r.pos, "line": p.lp, "font": r.font })), runs: vec![Run { t, ..Default::default() }], ..Default::default() }));
             return;
         }
         if let Some(Block::P(d)) = out.last() {
             if d.gen.as_deref() == Some("\u{1}drop") {
-                let (t, n) = (d.runs[0].t.clone(), d.drop);
+                let (t, n, dst) = (d.runs[0].t.clone(), d.drop, d.dst.clone());
                 out.pop();
                 p.drop = n;
+                p.dst = dst;
                 match runs.first_mut() {
                     Some(r) if r.f.is_none() && r.obj.is_none() => r.t.insert_str(0, &t),
                     _ => runs.insert(0, Run { t, ..Default::default() }),
@@ -835,6 +888,18 @@ impl R<'_> {
         FieldKind::Inline
     }
 
+    /// Bookmarks keep both ends. Ones Word made for itself stay only when something points to them.
+    fn mark_at(&mut self, k: &El, out: &mut Vec<Run>) {
+        let id = k.at("w:id").unwrap_or("").to_string();
+        if k.name == "w:bookmarkEnd" {
+            let Some(n) = self.marks.remove(&id) else { return };
+            if !matches!(out.last(), Some(r) if r.bm.as_ref() == Some(&n)) { out.push(Run { be: Some(n), ..Default::default() }); }
+        } else if let Some(n) = k.at("w:name").filter(|n| self.refs.contains(*n) || !["_GoBack", "_Toc", "_Hlk", "_Ref"].iter().any(|p| n.starts_with(p))) {
+            self.marks.insert(id, n.into());
+            out.push(Run { bm: Some(n.into()), ..Default::default() });
+        }
+    }
+
     fn inline(&mut self, e: &El, ctx: &Run, out: &mut Vec<Run>) {
         for k in e.els() {
             match k.name.as_str() {
@@ -855,11 +920,7 @@ impl R<'_> {
                     let id = k.at("w:id").unwrap_or("").to_string();
                     self.open_cm.retain(|c| *c != id);
                 }
-                "w:bookmarkStart" => {
-                    if let Some(n) = k.at("w:name").filter(|n| !n.starts_with("_GoBack") && !n.starts_with("_Toc") && !n.starts_with("_Hlk")) {
-                        out.push(Run { bm: Some(n.into()), ..Default::default() });
-                    }
-                }
+                "w:bookmarkStart" | "w:bookmarkEnd" => self.mark_at(k, out),
                 "w:fldSimple" => {
                     let i = k.at("w:instr").unwrap_or("").trim().to_string();
                     let mut inner = vec![];
@@ -934,6 +995,19 @@ impl R<'_> {
                     self.note_kind.insert(id.clone(), kind.into());
                     self.emit(with(&|r| { r.note = Some(id.clone()); r.va = None; }), out);
                 }
+                "w:ruby" => {
+                    let (mut b, mut t) = (vec![], vec![]);
+                    if let Some(x) = k.get("w:rubyBase") { self.inline(x, base, &mut b); }
+                    if let Some(x) = k.get("w:rt") { self.inline(x, base, &mut t); }
+                    let say = |v: &[Run]| v.iter().map(|r| r.t.as_str()).collect::<String>();
+                    let mut pr = String::new();
+                    if let Some(p) = k.get("w:rubyPr") { p.src(&mut pr); }
+                    let mut r = b.first().cloned().unwrap_or(base.clone());
+                    let small = t.first().cloned().unwrap_or_default();
+                    r.t = String::new();
+                    r.ruby = Some(serde_json::json!({ "b": say(&b), "t": say(&t), "size": small.size, "font": small.font, "pr": pr }));
+                    self.emit(r, out);
+                }
                 "w:drawing" => self.drawing(k, "", base, out),
                 "w:object" | "w:pict" => self.vml(k, base, out),
                 "mc:AlternateContent" => self.either(k, base, out),
@@ -949,6 +1023,7 @@ impl R<'_> {
                     }
                     Some("end") => {
                         let Some(f) = self.field.pop() else { continue };
+                        if let Some(up) = self.field.last_mut().filter(|u| !u.result) { up.instr += &format!("\u{13}{}\u{15}", f.instr); continue; }
                         match f.kind {
                             FieldKind::Inline => {
                                 let mut r = f.first.unwrap_or(base.clone());
@@ -1054,6 +1129,7 @@ impl R<'_> {
                 t.header = on("w:firstRow", 0x20);
             }
         }
+        t.rtl = pr.flag("w:bidiVisual") == Some(true);
         t.il = pr.get("w:tblInd").and_then(|i| i.num("w:w")).map(pt).filter(|v| *v != 0.0);
         t.pad = pr.get("w:tblCellMar").and_then(|m| cell_margins(m, &[0.0, 5.4, 0.0, 5.4])).unwrap_or_default();
         // Before Word 2013 a table hung out by its cell margin, so that its text lined up with the text around it.
@@ -1061,18 +1137,21 @@ impl R<'_> {
             let first = e.find("w:tc").and_then(|c| c.get("w:tcPr")).and_then(|p| p.get("w:tcMar")).and_then(|m| m.get("w:left").or(m.get("w:start"))).and_then(|v| v.num("w:w")).map(pt);
             t.il = Some(t.il.unwrap_or(0.0) - first.or(t.pad.get(3).copied()).unwrap_or(5.4)).filter(|v| *v != 0.0)
         }
+        t.bs = direct.and_then(|b| b.get("w:top").or(b.get("w:insideH"))).and_then(|x| x.val()).and_then(|v| match v { "dotted" => Some("dotted"), "dashed" | "dashSmallGap" => Some("dashed"), _ => None }).map(Into::into);
         t.lw = direct.and_then(|b| b.els().find_map(|x| x.num("w:sz"))).map(|v| v / 8.0).filter(|v| *v != 0.5);
         t.alt = pr.get("w:tblDescription").and_then(|d| d.val()).map(Into::into);
         t.color = color(direct.and_then(|b| b.els().find_map(|x| x.at("w:color"))));
 
         // (column, row index, cell index) of merges still open
         let mut open: HashMap<usize, (usize, usize)> = HashMap::new();
-        let mut rows = vec![];
+        let (mut rows, mut heads) = (vec![], 0);
         flat_rows(e, &mut rows);
         for (ri, row) in rows.iter().enumerate() {
             if ri == 0 && row.get("w:trPr").and_then(|p| p.flag("w:tblHeader")) == Some(true) {
                 t.header = true;
             }
+            if ri < 9 && ri == heads && row.get("w:trPr").and_then(|p| p.flag("w:tblHeader")) == Some(true) { heads += 1; }
+            t.rt.push(row.get("w:trPr").map(|p| [("w:ins", "ins"), ("w:del", "del")].iter().find_map(|(n, k)| p.get(n).map(|c| serde_json::json!({ *k: tracked(c, false) }))).unwrap_or_default()).unwrap_or_default());
             t.rh.push(row.get("w:trPr").and_then(|p| p.get("w:trHeight")).map(|h| pt(h.num("w:val").unwrap_or(0.0)) * if h.at("w:hRule") == Some("exact") { -1.0 } else { 1.0 }).unwrap_or(0.0));
             t.ns.push(row.get("w:trPr").and_then(|p| p.flag("w:cantSplit")) == Some(true));
             let mut cells = vec![];
@@ -1117,6 +1196,8 @@ impl R<'_> {
         }
         if t.rh.iter().all(|h| *h == 0.0) { t.rh.clear(); }
         if !t.ns.contains(&true) { t.ns.clear(); }
+        if t.rt.iter().all(|v| v.is_null()) { t.rt.clear(); }
+        t.hr = (heads > 1 && heads < t.rows.len()).then_some(heads as u8);
         t
     }
 
@@ -1176,8 +1257,12 @@ impl R<'_> {
             self.rel = rels(&mut self.z, "word", t.rsplit('/').next().unwrap_or(""));
             let Some(x) = xml_part(&mut self.z, &t) else { continue };
             let mut b = vec![];
+            // A header is its own little document: a contents list still open in the body stays open.
+            let open = (std::mem::take(&mut self.field), self.gen.take(), std::mem::take(&mut self.open_cm));
+            self.in_head = true;
             self.blocks(&x, &mut b);
-            self.field.clear();
+            self.in_head = false;
+            (self.field, self.gen, self.open_cm) = open;
             let mut ps = b;
             while matches!(ps.last(), Some(Block::P(p)) if p.runs.is_empty()) && !matches!(ps.iter().rev().nth(1), Some(Block::Table(_))) { ps.pop(); }
             let head = r.name == "w:headerReference";
@@ -1188,11 +1273,54 @@ impl R<'_> {
             }
         }
         self.rel = was;
+        if d.page.own || self.sections == 1 { self.last_mark = (self.mark.take(), self.markst.take(), self.markpic.take()); }
+        (d.page.watermark, d.page.wmst, d.page.wmpic) = self.last_mark.clone();
         self.margins = Sec { page: Page::default(), ..d.clone() };
         d
     }
 }
 
+/// Writes a value into stored data at a plain path such as `/t:test[1]/t:tester[1]`.
+pub(crate) fn set_at(src: &str, path: &str, v: &str) -> Option<String> {
+    let mut root = xml(src.trim_start_matches('\u{feff}')).ok()?;
+    let local = |s: &str| s.rsplit(':').next().unwrap_or("").to_string();
+    let steps: Vec<(String, usize)> = path.split('/').filter(|s| !s.is_empty()).map(|s| { let (n, i) = s.split_once('[').unwrap_or((s, "1]")); (local(n), i.trim_end_matches(']').parse().unwrap_or(1)) }).collect();
+    if steps.first()?.0 != local(&root.name) { return None }
+    let mut at = &mut root;
+    for (n, i) in &steps[1..] {
+        if let Some(a) = n.strip_prefix('@') { at.attrs.iter_mut().find(|x| local(&x.0) == a)?.1 = v.into(); return Some(whole(&root)) }
+        at = at.kids.iter_mut().filter_map(|k| if let Node::E(e) = k { Some(e) } else { None }).filter(|e| local(&e.name) == *n).nth(i.saturating_sub(1))?;
+    }
+    at.kids = vec![Node::T(v.into())];
+    Some(whole(&root))
+}
+fn whole(e: &El) -> String { let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"); e.src(&mut s); s }
+fn tracked(c: &El, mv: bool) -> Value {
+    let mut v = serde_json::json!({ "a": c.at("w:author").unwrap_or(""), "d": c.at("w:date").unwrap_or("") });
+    if mv { v["mv"] = "m".into() }
+    v
+}
+/// Names of the bookmarks that fields and links in this part point to.
+fn pointed(e: &El, o: &mut std::collections::HashSet<String>) {
+    for k in e.els() {
+        let code = match k.name.as_str() { "w:instrText" => k.text(), "w:fldSimple" => k.at("w:instr").unwrap_or("").to_string(), _ => String::new() };
+        o.extend(code.split_whitespace().map(|w| w.trim_matches('"')).filter(|w| w.starts_with('_')).map(String::from));
+        if let Some(a) = k.at("w:anchor").filter(|a| a.starts_with('_')) { o.insert(a.into()); }
+        pointed(k, o);
+    }
+}
+/// Replies are kept in their thread, so the text only points to the first comment.
+fn keep_comments(b: &mut [Block], known: &[String]) {
+    for b in b {
+        match b {
+            Block::P(p) => {
+                for r in &mut p.runs { r.cm.retain(|c| known.contains(c)); }
+                p.runs = join(std::mem::take(&mut p.runs));
+            }
+            Block::Table(t) => for c in t.rows.iter_mut().flatten() { keep_comments(&mut c.blocks, known) },
+        }
+    }
+}
 fn edge(b: &El) -> Edge {
     Edge {
         s: b.val().map(|v| match v { "nil" | "none" => "none", "double" | "triple" => "double", "dotted" => "dotted", "thick" => "thick", v if v.starts_with("dash") || v.starts_with("dot") => "dashed", v if v.starts_with("wav") => "wavy", _ => "single" }.into()),
@@ -1275,7 +1403,7 @@ fn join(runs: Vec<Run>) -> Vec<Run> {
     let mut o: Vec<Run> = vec![];
     for r in runs {
         if let Some(l) = o.last_mut() {
-            let plain = |r: &Run| r.f.is_none() && r.br.is_none() && r.obj.is_none() && r.note.is_none() && r.bm.is_none() && r.math.is_none();
+            let plain = |r: &Run| r.f.is_none() && r.br.is_none() && r.obj.is_none() && r.note.is_none() && r.bm.is_none() && r.be.is_none() && r.ruby.is_none() && r.math.is_none();
             if plain(l) && plain(&r) {
                 let t = std::mem::take(&mut l.t);
                 let same = *l == Run { t: String::new(), ..r.clone() };
@@ -1325,7 +1453,9 @@ fn from_omml(e: &El) -> String {
             "m:sSub" => s += &format!("{{{}}}_{{{}}}", kid(k, "m:e"), kid(k, "m:sub")),
             "m:sSubSup" => s += &format!("{{{}}}_{{{}}}^{{{}}}", kid(k, "m:e"), kid(k, "m:sub"), kid(k, "m:sup")),
             "m:nary" => {
-                s += &math::text_to_tex(k.find("m:chr").and_then(|c| c.val()).unwrap_or("∫"), false);
+                let sign = k.get("m:naryPr").and_then(|p| p.get("m:chr")).and_then(|c| c.val()).unwrap_or("∫");
+                s += &math::text_to_tex(sign, false);
+                if "∫∬∮".contains(sign) && k.get("m:naryPr").and_then(|p| p.get("m:limLoc")).and_then(|c| c.val()) == Some("undOvr") { s = s.trim_end().to_string() + "\\limits "; }
                 let (a, b) = (kid(k, "m:sub"), kid(k, "m:sup"));
                 if !a.is_empty() { s += &format!("_{{{a}}}") }
                 if !b.is_empty() { s += &format!("^{{{b}}}") }
@@ -1385,7 +1515,7 @@ mod tests {
         ];
         d.objs.insert("o1".into(), Obj { kind: "image".into(), w: 100.0, h: 50.0, wrap: "behind".into(), x: 12.0, y: -8.0, z: 3, rot: 90.0, alt: "A \"dot\" & more".into(), src: png.into(), ..Default::default() });
         d.objs.insert("c9".into(), Obj { kind: "chart".into(), w: 200.0, h: 120.0, wrap: "inline".into(), src: png.into(), data: serde_json::json!({"type":"bar","title":"Costs","names":["Cost"],"rows":[["a",1.0]],"colors":["#185abd"]}), ..Default::default() });
-        d.notes.insert("f1".into(), Note { kind: "footnote".into(), runs: vec![t("See the ledger.")] });
+        d.notes.insert("f1".into(), Note { kind: "footnote".into(), runs: vec![t("See the ledger.")], ..Default::default() });
         d.comments = vec![Comment { id: "0".into(), a: "Ayesha Khan".into(), d: "2026-12-28T09:00:00Z".into(), t: "Check <this>".into(), done: true, replies: vec![Reply { a: "Bilal".into(), d: "".into(), t: "Done".into() }] }];
         d.blocks = vec![
             Block::P(Para { style: Some("Heading1".into()), runs: vec![t("Boundary survey")], ..Default::default() }),
@@ -1438,7 +1568,7 @@ mod tests {
         d.hdr2 = vec![Block::P(p(vec![t("Even")]))];
         d.first = true;
         d.hdr1 = vec![Block::P(p(vec![t("Cover")]))];
-        d.lists.insert("3".into(), (0..9).map(|i| Level { f: "decimal".into(), t: format!("Step %{}:", i + 1), pic: None, s: (i == 0).then_some(5), font: None }).collect());
+        d.lists.insert("3".into(), (0..9).map(|i| Level { f: "decimal".into(), t: format!("Step %{}:", i + 1), pic: None, s: (i == 0).then_some(5), il: Some(36.0 + 36.0 * i as f32), fi: Some(-18.0), font: None, ..Default::default() }).collect());
         d.tstyles = vec![TStyle { id: "GridBlue".into(), name: "Grid Blue".into(), border: Some("grid".into()), color: Some("#9cc3ec".into()), hf: Some("#185abd".into()), hc: Some("#ffffff".into()), hb: true, bf: Some("#dbe9f8".into()), tb: true, fb: true, ..Default::default() }];
         d.meta = Meta { title: "T".into(), author: "A & B".into(), label: "Confidential".into(), ..Default::default() };
         d.extra = serde_json::json!({"sources":[{"tag":"k1"}]});
@@ -1453,7 +1583,7 @@ mod tests {
         assert_eq!(g.comments, d.comments);
         assert_eq!(g.objs.values().find(|o| o.kind == "chart").unwrap().data, d.objs["c9"].data);
         assert_eq!(g.objs.values().find(|o| o.kind == "image").unwrap().alt, d.objs["o1"].alt);
-        assert_eq!(g.notes.values().next(), d.notes.values().next());
+        let note = |d: &Doc| d.notes.values().next().map(|n| (n.kind.clone(), n.runs.clone())); assert_eq!(note(&g), note(&d));
         assert_eq!(g.styles[1], d.styles[1]);
         for (i, (a, b)) in g.blocks.iter().zip(&d.blocks).enumerate() {
             let mut a = a.clone();
@@ -1462,8 +1592,10 @@ mod tests {
                     if x.obj.is_some() { x.obj = y.obj.clone() }
                 }
                 // A control comes back with its source and its unused parts beside what was set.
-                let bare = |c: &mut Option<serde_json::Value>| if let Some(serde_json::Value::Object(m)) = c { for k in ["raw", "items", "fmt"] { m.remove(k); } };
+                let bare = |c: &mut Option<serde_json::Value>| if let Some(serde_json::Value::Object(m)) = c { for k in ["raw", "items", "fmt"] { m.remove(k); } m.retain(|_, v| !v.is_null()); };
                 bare(&mut a.ctl);
+                if b.dst.is_none() { a.dst = None }
+                a.top0 = b.top0;
                 a.runs.iter_mut().for_each(|r| bare(&mut r.cc));
             }
             assert_eq!(&a, b, "block {i}");
@@ -1511,5 +1643,38 @@ mod tests {
         assert!(read(b"hello").is_err());
         assert!(read(&[0xD0, 0xCF, 0x11, 0xE0, 0]).err().unwrap().contains("password"));
         assert!(xml(&"<a>".repeat(100_000)).is_err());
+    }
+
+    /// Things that were once lost or moved when a file was saved.
+    #[test]
+    fn keeps_marks_after_a_section_with_headers() {
+        let t = |s: &str| Run { t: s.into(), ..Default::default() };
+        let para = |runs: Vec<Run>| Para { runs, ..Default::default() };
+        let mv = |a: &str| Some(Mark { a: a.into(), d: "2026-01-02T00:00:00Z".into(), mv: Some("m".into()) });
+        let sec = Sec { hdr: vec![Block::P(para(vec![t("one"), t("two"), t("three")]))], ..Default::default() };
+        let d = Doc {
+            blocks: vec![
+                Block::P(Para { runs: vec![t("first part")], sec: Some(Box::new(sec)), ..Default::default() }),
+                Block::P(para(vec![t("The archive holds "), Run { t: "312 files".into(), cm: vec!["7".into()], ..Default::default() }, t(".")])),
+                Block::P(para(vec![Run { t: "Moved.".into(), del: mv("A"), ..Default::default() }])),
+                Block::P(para(vec![Run { t: "Moved.".into(), ins: mv("A"), ..Default::default() }])),
+                Block::P(para(vec![Run { t: "yes".into(), f: Some("IF \u{13} =6*7 \u{15} = 42 \"yes\" \"no\"".into()), ..Default::default() }])),
+            ],
+            comments: vec![Comment { id: "7".into(), a: "A".into(), t: "Sure?".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let b = crate::docx_write::write(&d).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(b.clone())).unwrap();
+        let mut x = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut x).unwrap();
+        let (a, e) = (x.find("<w:commentRangeStart").unwrap(), x.find("<w:commentRangeEnd").unwrap());
+        assert!(x[a..e].contains("312 files") && !x[a..e].contains("archive"));
+        let name = |k: &str| { let i = x.find(k).unwrap(); x[i..].split("w:name=\"").nth(1).unwrap().split('"').next().unwrap().to_string() };
+        assert_eq!(name("<w:moveFromRangeStart"), name("<w:moveToRangeStart"));
+        assert_eq!(x.matches("w:fldCharType=\"begin\"").count(), 2);
+        let back = read(&b).unwrap().doc;
+        let f = back.blocks.iter().filter_map(|b| match b { Block::P(p) => p.runs.iter().find_map(|r| r.f.clone()), _ => None }).next().unwrap();
+        assert!(f.contains("\u{13} =6*7 \u{15}") && f.contains("= 42"));
+        assert!(back.blocks.iter().any(|b| matches!(b, Block::P(p) if p.runs.iter().any(|r| r.t == "312 files" && r.cm.len() == 1))));
     }
 }
