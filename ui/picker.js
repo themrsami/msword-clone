@@ -1,4 +1,4 @@
-// Foolscap's own Open and Save windows. The standard Windows one is a button away.
+// Modulus Writer's own Open and Save windows. The standard Windows one is a button away.
 import { el } from './model.js';
 import { dialog, ask, icon, menu } from './ui.js';
 import { S, nameOf } from './files.js';
@@ -38,9 +38,21 @@ function small(a, call, places, recents, start) {
 }
 function full(a, call, places, recents, start, docs) {
   const folder = a.kind === 'folder'; let dir = null, rows = [], shown = [], at = -1, sort = 'name', down = false, got = null, run = 0, kind = a.kind; const back = [];
-  const crumbs = el('div', { className: 'crumbs' }), find = el('input', { type: 'search', placeholder: 'Search this folder', 'aria-label': 'Search this folder', oninput: () => draw() }), body = el('div', { className: 'fl', role: 'listbox', tabIndex: 0, 'aria-label': 'Files' }), side = el('nav', { className: 'fside', 'aria-label': 'Places' }), heads = el('div', { className: 'fh' });
+  const crumbs = el('div', { className: 'crumbs', title: 'Click here to type or paste a folder’s address', onclick: (e) => { if (e.target === crumbs) address(); } }), find = el('input', { type: 'search', placeholder: 'Search this folder', 'aria-label': 'Search this folder', oninput: () => draw() }), body = el('div', { className: 'fl', role: 'listbox', tabIndex: 0, 'aria-label': 'Files' }), side = el('nav', { className: 'fside', 'aria-label': 'Places' }), heads = el('div', { className: 'fh' });
   const name = el('input', { id: 'pk-name', value: a.save ? nameOf(a.name || '') : '', autocomplete: 'off', spellcheck: false }), type = el('select', { 'aria-label': 'File type', disabled: !docs, onchange: () => { kind = type.value; name.value = name.value.replace(EXT, (m, e) => (KINDS.some(([k]) => k === e.toLowerCase()) ? `.${kind}` : m)); load(dir, false); } }, (docs ? KINDS.map(([k]) => k) : [a.kind]).map((k) => el('option', { value: k, textContent: names()[k] || 'All files', selected: k === kind })));
   const b1 = el('button', { type: 'button', className: 'i', title: 'Back', 'aria-label': 'Back', onclick: () => { const d = back.pop(); if (d) load(d, false); } }, icon('back')), b2 = el('button', { type: 'button', className: 'i', title: 'Up one folder', 'aria-label': 'Up one folder', onclick: () => climb() }, pic('up'));
+  /** The address bar as text, to copy, type or paste a path; a whole file path works too. */
+  const address = (text) => {
+    if (crumbs.querySelector('input')) return; const old = [...crumbs.childNodes], i = el('input', { 'aria-label': 'Folder address', autocomplete: 'off', spellcheck: false, value: text ?? (/^\*/.test(dir || '*') ? '' : dir), placeholder: 'Type or paste an address, such as D:\\Books' });
+    let over = false; const end = () => { if (over) return; over = true; if (i.isConnected) crumbs.replaceChildren(...old); };
+    const go = async () => {
+      let v = i.value.trim().replace(/^"|"$/g, ''); if (!v) { end(); return body.focus(); } if (/^[a-z]:$/i.test(v)) v += '\\';
+      if (!/^([a-z]:[\\/]|\\\\|%)/i.test(v)) return q.error('Type the whole address, starting with a drive, such as D:\\Books.');
+      try { const r = await call('choose', { dir: '', name: v, kind: folder ? 'any' : kind, save: false }); end(); if (r.folder) { await load(r.folder); return body.focus(); } await load(up(r.path)); const k = shown.findIndex((x) => x.path.toLowerCase() === r.path.toLowerCase()); if (k >= 0) mark(k); else if (!folder) name.value = nameOf(r.path); body.focus(); } catch (e) { q.error(/^There is no file/.test(String(e)) ? 'There is no folder or file at that address.' : String(e)); i.select(); }
+    };
+    i.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); go(); } if (e.key === 'Escape') { e.preventDefault(); end(); q.error(''); body.focus(); } }; i.onblur = () => setTimeout(() => { if (document.activeElement !== i) end(); }, 150); i.oninput = () => q.error('');
+    crumbs.replaceChildren(i); i.focus(); if (text) go(); else i.select();
+  };
   const climb = () => { if (dir === '*pc' || dir === '*recent') return; load(up(dir) || '*pc'); };
   const add = el('button', { type: 'button', className: 'fnew', onclick: () => { const i = el('input', { value: 'New folder', 'aria-label': 'Name of the new folder' }); let over = false; const end = async (ok) => { if (over) return; over = true; if (!ok || !i.value.trim()) return draw(); try { await load(await call('make_dir', { dir, name: i.value })); } catch (e) { q.error(String(e)); draw(); } }; i.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } if (e.key === 'Escape') { e.preventDefault(); end(false); } }; i.onblur = () => end(true); body.prepend(el('div', { className: 'fr' }, el('span', { className: 'n' }, pic('folder'), i))); i.focus(); i.select(); } }, pic('add'), 'New folder');
   const act = (r) => { if (r.dir) load(r.path); else { mark(shown.indexOf(r)); q.d.querySelector('form').requestSubmit(); } };
@@ -61,6 +73,9 @@ function full(a, call, places, recents, start, docs) {
     crumbs.replaceChildren(...cut.flatMap(([p, t, more], i) => [i ? el('i', { textContent: '›', 'aria-hidden': 'true' }) : null, el('button', { type: 'button', textContent: t, title: p && !/^\*/.test(p) ? p : t, onclick: (e) => (more ? menu(e.currentTarget, more.map(([x, y]) => ({ label: y, run: () => load(x) }))) : load(p)) })].filter(Boolean))); draw(); body.scrollTop = 0;
   };
   body.onkeydown = (e) => { const k = e.key, go = { ArrowDown: 1, ArrowUp: -1, PageDown: 12, PageUp: -12 }[k]; if (go) { e.preventDefault(); if (shown.length) mark(Math.max(0, Math.min(shown.length - 1, at < 0 ? 0 : at + go))); } else if (k === 'Home' || k === 'End') { e.preventDefault(); mark(k === 'Home' ? 0 : shown.length - 1); } else if (k === 'Enter' && shown[at]) { e.preventDefault(); act(shown[at]); } else if (k === 'Backspace') { e.preventDefault(); climb(); } else if (k.length === 1 && k !== ' ' && !e.ctrlKey && !e.altKey) { const n = shown.length, c = k.toLowerCase(); for (let j = 1; j <= n; j++) { const i = (at + j + n) % n; if (shown[i].name.toLowerCase().startsWith(c)) { mark(i); break; } } } };
+  const keys = (e) => { if ((e.ctrlKey && e.key.toLowerCase() === 'l') || (e.altKey && e.key.toLowerCase() === 'd') || e.key === 'F4') { e.preventDefault(); e.stopPropagation(); address(); } };
+  // An address pasted anywhere but in a box goes straight there.
+  const paste = (e) => { if (e.target.closest?.('input')) return; const t = e.clipboardData.getData('text/plain').trim(); if (/^"?([a-z]:|\\\\)/i.test(t) && !/\n/.test(t)) { e.preventDefault(); e.stopPropagation(); address(t); } };
   side.append(...[...(!a.save && !folder && kind === 'open' ? [['*recent', 'Recent', 'recent']] : []), ...places.map(([n, p]) => [p, n, ART[n] ? n : n === 'Documents' ? 'doc' : 'folder']), ['*pc', 'This PC', 'drive']].map(([d, l, i]) => { const b = el('button', { type: 'button', onclick: () => load(d) }, pic(i), l); b.dataset.d = d; return b; }));
   const title = a.save ? 'Save As' : TITLES[kind] || 'Open';
   let q = null; q = dialog({ title, cls: 'files', ok: a.save ? 'Save' : folder ? 'Choose this folder' : kind === 'image' || kind === 'xlsx' || kind === 'any' ? 'Insert' : 'Open', extra: { label: 'Use the Windows window', run: () => { got = 'win'; } },
@@ -71,6 +86,7 @@ function full(a, call, places, recents, start, docs) {
       if (!a.save && r0?.dir && !name.value.trim()) { load(r0.path); return false; } if (!name.value.trim()) return a.save ? 'Type a name for the file.' : 'Choose a file first.';
       const r = await settle(call, dir === '*recent' && r0 && name.value === r0.name ? { dir: up(r0.path), name: r0.name, kind, save: false } : { dir: whole ? '' : /^\*/.test(dir) ? up(r0.path) : dir, name: name.value, kind, save: !!a.save }); if (!r) return false; if (r.folder) { load(r.folder); name.value = ''; return false; } got = r; remember(up(r.path));
     } });
+  q.d.addEventListener('keydown', keys, true); q.d.addEventListener('paste', paste);
   load(!a.save && kind === 'open' && recents.some((r) => !r.missing) ? '*recent' : start); if (a.save) { name.focus(); name.setSelectionRange(0, name.value.replace(EXT, '').length); } else body.focus();
   return q.closed.then(() => (got === 'win' ? call('pick', { kind, save: a.save, name: a.save ? (/[\\/]/.test(a.name || '') ? a.name : name.value) : null }) : got?.path ?? null));
 }

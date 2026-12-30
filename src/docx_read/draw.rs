@@ -275,7 +275,10 @@ impl R<'_> {
             o.kind = "kept".into(); o.data = json!({ "label": "Picture in a format that can't be shown", "raw": self.keep(g, "graphic", needs) });
             return self.push_obj(o, base, out);
         }
-        let i = inner.unwrap();
+        let Some(i) = inner else {
+            o.kind = "kept".into(); o.data = json!({ "label": "Drawing that can't be read", "raw": self.keep(g, "graphic", needs) });
+            return self.push_obj(o, base, out);
+        };
         match kind.as_str() {
             "wsp" | "wgp" | "wpc" => {
                 let (x, whole) = if kind == "wsp" { self.shape(i) } else { self.group(i) };

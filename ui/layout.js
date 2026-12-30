@@ -1,7 +1,7 @@
 // Turns one long document into sheets of paper.
 import { around } from './around.js';
 import { fitNotes, setNotes, alignPages, repeatHeads, drawHeads } from './pages.js';
-import { D, el, PT, hooks, renderP, dressP, renderBlocks, readBlocks, styleCss, pageText, J, clean, placeObject, boxRules, getCols, setCols, styleOf } from './model.js';
+import { D, el, PT, hooks, renderP, dressP, renderBlocks, readBlocks, styleCss, pageText, J, clean, rules, placeObject, boxRules, getCols, setCols, styleOf } from './model.js';
 import { E, on, commit, attach, getSel, setSel, plen, formatPara, look, locate, enter } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
@@ -28,7 +28,7 @@ const geo = (p = sect().page) => {
 
 const WHOLE = ['color', 'hyphen'], MARGINS = ['hdr', 'ftr', 'hdr1', 'ftr1', 'hdr2', 'ftr2'];
 let pages = []; // one entry a sheet: where it lies, its measures, and the section it belongs to
-let secRule;
+let secRule, secBase = '';
 const marks = () => [...E.body.querySelectorAll('p[data-sec]')].filter((p) => !p.closest('td'));
 /** Every section in order: page setup, headers, and the paragraph that ends it. */
 export function sections() {
@@ -135,6 +135,9 @@ function wrapSecs() {
 }
 hooks.repush = () => layout();
 hooks.refont = () => schedule(30);
+hooks.paged = () => pages.length > 0;
+/** Do something that needs pages while a view without them is showing. */
+hooks.onPaper = (f) => { const was = V.mode; V.mode = 'print'; layout(); try { return f(); } finally { V.mode = was; layout(); } };
 hooks.secPages = (s) => pages.filter((q) => q.sec === s && !q.blank).length;
 hooks.pageNo = (i) => pages[i - 1] && { no: pages[i - 1].no, fmt: pages[i - 1].fmt };
 
@@ -218,6 +221,7 @@ export function layout(printing = false) {
   if (!D.doc) return;
   hooks.before?.();
   printingNow = printing;
+  const newly = !pages.length;
   const G = wrapSecs(), many = G.length > 1 || G[0].secs.length > 1;
   pages.many = many;
   joinBoxes(); tabStops(); around(printing ? 1 : V.zoom);
@@ -226,17 +230,19 @@ export function layout(printing = false) {
   stack.dataset.mode = V.mode;
   stack.style.zoom = printing ? 1 : V.zoom;
   stack.style.setProperty('--k', printing ? 1 : +(V.zoom * devicePixelRatio).toFixed(4));
-  stack.lang = D.doc.lang || 'en-US';
+  // Naming the language, even the same one again, makes the browser style every word afresh.
+  const tongue = (e, l) => { if ((e.getAttribute('lang') || '') !== l) l ? e.setAttribute('lang', l) : e.removeAttribute('lang'); };
+  tongue(stack, D.doc.lang || 'en-US');
   stack.classList.toggle('grid', V.grid);
   stack.classList.toggle('marks', V.marks);
   stack.dataset.markup = V.markup;
-  b.hyphens = p.hyphen ? 'auto' : 'manual'; if (p.hyphen && /^en\b/.test(stack.lang)) E.body.lang = 'en-US'; else E.body.removeAttribute('lang'); // Word parts every kind of English alike
+  b.hyphens = p.hyphen ? 'auto' : 'manual'; tongue(E.body, p.hyphen && /^en\b/.test(stack.lang) ? 'en-US' : ''); // Word parts every kind of English alike
   stack.style.setProperty('--paper', p.color || '#fff');
   for (const k of ['columnCount', 'columnGap', 'columnHeight', 'columnWrap', 'rowGap', 'left', 'top', 'columnFill', 'columnRule', 'width']) if (many || !paged() && !printing) b[k] = '';
   if (!paged() && !printing) {
     const g = geo(p);
     V.count = 1; pages = []; pages.many = many;
-    sheets.replaceChildren(); sig = ''; secRule.textContent = '';
+    sheets.replaceChildren(); sig = ''; secBase = ''; rules(secRule, '');
     b.width = V.mode === 'web' ? '100%' : V.mode === 'read' ? '' : `${g.tw}px`; stack.style.width = V.mode === 'web' ? 'calc(100% - 48px)' : ''; stack.style.height = '';
     over.replaceChildren();
     fitNotes([], V.zoom); alignPages([], V.zoom); repeatHeads([], V.zoom);
@@ -247,20 +253,20 @@ export function layout(printing = false) {
       columnHeight: `${g.th + SLACK}px`, columnWrap: side ? 'nowrap' : 'wrap', rowGap: `${g.mt + g.mb + gap - SLACK}px`, columnRule: q.rule && q.cols > 1 && !ownWidths(q) ? '.75pt solid #9aa39e' : '',
     });
     const css = (o) => Object.entries(o).filter(([, v]) => v !== '').map(([k, v]) => `${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}:${v}`).join(';');
-    let x = 0, y = 0, no = 0, rules = many ? '#doc{left:0;top:0;width:100%}' : '';
+    let x = 0, y = 0, no = 0, css0 = many ? '#doc{left:0;top:0;width:100%}' : '';
     const starts = [];
     if (many) { // rules rather than inline styles, so undo compares only what was written
       G.forEach((q, i) => {
         q.g = geo(q.page); q.one = q.secs.length > 1 ? { ...q.page, cols: 1 } : q.page;
-        rules += `#doc>.sec:nth-child(${i + 1}){${css({ ...flow(q.g, q.one, 1), position: 'absolute' })}}`;
+        css0 += `#doc>.sec:nth-child(${i + 1}){${css({ ...flow(q.g, q.one, 1), position: 'absolute' })}}`;
         if (q.secs.length > 1) q.secs.forEach((s, j) => {
-          const c = s.page; if (ownWidths(c)) rules += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){width:${ownW(c)}px}`; if (c.cols > 1) rules += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){column-count:${c.cols};column-gap:${c.gap}pt;column-fill:${j < q.secs.length - 1 ? 'balance' : 'auto'};${c.rule && !ownWidths(c) ? 'column-rule:.75pt solid #9aa39e;' : ''}}`;
-          const dl = c.ml - q.page.ml, dr = c.mr - q.page.mr; if (dl || dr) rules += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){margin:0 ${dr}pt 0 ${dl}pt}`;
+          const c = s.page; if (ownWidths(c)) css0 += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){width:${ownW(c)}px}`; if (c.cols > 1) css0 += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){column-count:${c.cols};column-gap:${c.gap}pt;column-fill:${j < q.secs.length - 1 ? 'balance' : 'auto'};${c.rule && !ownWidths(c) ? 'column-rule:.75pt solid #9aa39e;' : ''}}`;
+          const dl = c.ml - q.page.ml, dr = c.mr - q.page.mr; if (dl || dr) css0 += `#doc>.sec:nth-child(${i + 1})>.run:nth-child(${j + 1}){margin:0 ${dr}pt 0 ${dl}pt}`;
         });
       });
-      if (push.lift) rules += `#doc>.sec:nth-child(1)::before{content:'';display:block;margin-top:${-push.lift}px}`;
-      secRule.textContent = rules;
-    } else secRule.textContent = push.lift ? `#doc::before{content:'';display:block;margin-top:${-push.lift}px}` : '';
+      if (push.lift) css0 += `#doc>.sec:nth-child(1)::before{content:'';display:block;margin-top:${-push.lift}px}`;
+      if (secBase !== css0) { secBase = css0; rules(secRule, css0); }
+    } else { secBase = ''; rules(secRule, push.lift ? `#doc::before{content:'';display:block;margin-top:${-push.lift}px}` : ''); }
     if (!many) { const g = geo(p); Object.assign(b, flow(g, p, side || printing ? 1 : g.k), { left: `${g.ml}px`, top: `${g.mt}px` }); }
     const zz = printing ? 1 : V.zoom, frames = G.map((q, i) => { const g = q.g || geo(q.page), c = many ? q.one.cols : q.page.cols, k = side || printing || many ? 1 : g.k; return { host: q.host, th: g.th, rowStep: side ? 1e9 : g.th + g.mt + g.mb + gap, n: side ? 1e6 : c > 1 ? c : k, colStep: ownWidths(many ? q.one : q.page) ? (q.page.colw[0] + q.page.gap) * PT : c > 1 ? (g.tw + g.colgap) / c : g.tw + g.ml + g.mr + gap, width: ownWidths(many ? q.one : q.page) ? q.page.colw[0] * PT : c > 1 ? (g.tw - g.colgap * (c - 1)) / c : g.tw, va: c > 1 || k > 1 || side || q.secs.length > 1 ? null : q.page.va, pick: many ? `#doc>.sec:nth-child(${i + 1})` : '#doc' }; });
     printingNow = printing; uneven(G, many); fills(G, many, zz, gap); alignPages([], zz); let heads = repeatHeads(frames, zz); const feet = fitNotes(frames.map(({ va, pick, ...f }) => f), zz); if (heads.length && feet) heads = repeatHeads(frames, zz); alignPages(frames, zz);
@@ -285,7 +291,7 @@ export function layout(printing = false) {
       if (!side) y += Math.ceil(count / k) * (g.h + gap);
       no += count - 1;
     });
-    if (many) secRule.textContent = rules + starts.map((s, i) => `#doc>.sec:nth-child(${i + 1}){left:${s.x + G[i].g.ml}px;top:${s.y + G[i].g.mt}px}`).join('');
+    if (many) rules(secRule, css0 + starts.map((s, i) => `#doc>.sec:nth-child(${i + 1}){left:${s.x + G[i].g.ml}px;top:${s.y + G[i].g.mt}px}`).join(''));
     pages = list; pages.many = many;
     V.count = list.length;
     // A section that starts part way down a page takes over the headers from the next page on.
@@ -305,6 +311,8 @@ export function layout(printing = false) {
     over.replaceChildren(); setNotes(feet, zz, over, stack.getBoundingClientRect()); drawHeads(heads, zz, over, stack.getBoundingClientRect());
     lineNumbers(S); anchors();
   }
+  // Text beside a picture was first measured at the width of the view before; once more now that there are pages.
+  if (newly && pages.length && E.body.querySelector('.obj:not([data-wrap=inline])')) return layout(printing);
   if (!printing) { if (boxed) placeBox(); drawRuler(); status(); after.forEach((f) => f()); }
 }
 
@@ -366,7 +374,7 @@ const MOTIF = {
 };
 export const ART_BORDERS = [['stars', 'Stars'], ['starsBlack', 'Black stars'], ['hearts', 'Hearts'], ['flowersTiny', 'Flowers'], ['snowflakes', 'Snowflakes'], ['sun', 'Sun'], ['moons', 'Moons'], ['christmasTree', 'Trees'], ['musicNotes', 'Music notes'], ['checkered', 'Checks'], ['triangles', 'Triangles'], ['zigZag', 'Zigzag'], ['basicBlackDots', 'Dots'], ['basicBlackSquares', 'Squares'], ['basicBlackDashes', 'Dashes']];
 const motif = (n, c) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${(MOTIF[n] || MOTIF.basicBlackSquares).replace(/"([CRBYGP])"/g, (_, k) => `"${c || { C: '#1f2523', R: '#c8322f', B: '#3c78b4', Y: '#e0a21a', G: '#2f7d46', P: '#c2588f' }[k]}"`)}</svg>`)}")`;
-function artFrame({ border, bw, bc, bsides }, g) {
+export function artFrame({ border, bw, bc, bsides }, g) {
   const n = border.slice(4), z = (bw || 16) * PT, inset = 24 * PT, W = g.w - inset * 2, H = g.h - inset * 2, f = el('div', { className: 'artframe', 'aria-hidden': 'true' }), pic = motif(n, bc), nx = Math.max(2, Math.round(W / z)), ny = Math.max(2, Math.round(H / z)) - 2, tx = W / nx, ty = (H - 2 * tx) / ny;
   const side = (k, css, w, h) => (!bsides || bsides.includes(k)) && f.append(el('i', { style: `${css};background:${pic.replaceAll('"', "'")} 0 0/${w}px ${h}px` }));
   side('t', `left:${inset}px;top:${inset}px;width:${W}px;height:${tx}px`, tx, tx); side('b', `left:${inset}px;bottom:${inset}px;width:${W}px;height:${tx}px`, tx, tx); side('l', `left:${inset}px;top:${inset + tx}px;width:${tx}px;height:${H - 2 * tx}px`, tx, ty); side('r', `right:${inset}px;top:${inset + tx}px;width:${tx}px;height:${H - 2 * tx}px`, tx, ty); return f;

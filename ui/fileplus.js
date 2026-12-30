@@ -2,10 +2,11 @@
 import { D, el } from './model.js';
 import { E, commit } from './editor.js';
 import { V, printMode, layout, sections, sect, setPage } from './layout.js';
-import { dialog, toast, ask, icon } from './ui.js';
+import { dialog, tiles, toast, ask, icon } from './ui.js';
+import * as ART from './art.js';
 import * as O from './ops.js';
 
-export const KINDS = [['docx', 'Word document', 'Keeps everything. The usual choice.'], ['dotx', 'Word template', 'Opens as a new document each time.'], ['docm', 'Word document that may hold macros', 'Foolscap doesn’t write macros into it.'], ['doc', 'Word 97-2003 document', 'For old programs. Saved as Rich Text inside, which Word opens as usual.'], ['rtf', 'Rich Text', 'Opens almost anywhere. Drawings are kept as pictures.'], ['odt', 'OpenDocument text', 'For LibreOffice and Google Docs. Drawings are kept as pictures.']];
+export const KINDS = [['docx', 'Word document', 'Keeps everything. The usual choice.'], ['dotx', 'Word template', 'Opens as a new document each time.'], ['docm', 'Word document that may hold macros', 'Modulus Writer doesn’t write macros into it.'], ['doc', 'Word 97-2003 document', 'For old programs. Saved as Rich Text inside, which Word opens as usual.'], ['rtf', 'Rich Text', 'Opens almost anywhere. Drawings are kept as pictures.'], ['odt', 'OpenDocument text', 'For LibreOffice and Google Docs. Drawings are kept as pictures.']];
 /** What a file of this kind can't hold, from what the document has in it. */
 export function wontKeep(ext) {
   if (!/^(rtf|doc|odt)$/.test(ext)) return [];
@@ -61,7 +62,7 @@ export function inspect() {
 export function versionsDialog(S, call, open) {
   if (!S.path) return toast('Save the document first. Each save after that is kept here.');
   call('versions', { path: S.path }).then((l) => {
-    const box = el('div', { className: 'found' }, l.length ? l.map(([t]) => el('div', { className: 'frow' }, icon('history'), el('span', { textContent: new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }), el('button', { type: 'button', textContent: 'Open a copy', onclick: async () => { q.d.close(); await open(t); } }))) : el('p', { className: 'none', textContent: 'No earlier versions yet. Foolscap keeps one each time you save, up to 25.' }));
+    const box = el('div', { className: 'found' }, l.length ? l.map(([t]) => el('div', { className: 'frow' }, icon('history'), el('span', { textContent: new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) }), el('button', { type: 'button', textContent: 'Open a copy', onclick: async () => { q.d.close(); await open(t); } }))) : el('p', { className: 'none', textContent: 'No earlier versions yet. Modulus Writer keeps one each time you save, up to 25.' }));
     const q = dialog({ title: 'Version history', cancel: null, ok: 'Done', done: () => {}, extra: l.length ? { label: 'Delete all versions', run: async () => { if (await ask('Delete all earlier versions?', 'The document itself stays as it is. This can’t be undone.', [[null, 'Cancel'], ['y', 'Delete versions', 'fill']])) { await call('drop_versions', { path: S.path }); toast('Earlier versions deleted'); } } } : null, fields: [el('p', { className: 'note', textContent: 'Kept on this computer only.' }), box] });
   }).catch((e) => toast(String(e)));
 }
@@ -99,33 +100,45 @@ export async function printPage(page, { call, now, view: later, back, pdf, run }
   app.hidden = was;
   const p = await call('printers').catch(() => ({ names: [], own: '' })), set = J0;
   if (!p.names.includes(set.printer)) set.printer = p.own || p.names[0] || '';
-  const field = (label, c) => el('label', { className: 'fld' }, el('span', { textContent: label }), c);
-  const pick = (k, l) => el('select', { onchange: (e) => { set[k] = isNaN(+e.target.value) || k === 'printer' ? e.target.value : +e.target.value; paint(); } }, l.map(([v, t]) => el('option', { value: v, textContent: t, selected: String(set[k]) === String(v) })));
-  const view = el('div', { className: 'pview' }), err = el('p', { className: 'err', role: 'alert' }), pages = el('input', { value: set.pages, placeholder: '1-3, 5', 'aria-label': 'Pages', oninput: () => { set.pages = pages.value; err.textContent = ''; } });
-  const pr = field('Pages', el('span', { className: 'two' }, pick('what', [['all', 'All pages'], ['now', 'This page'], ['some', 'Choose pages']]), pages));
-  const g = sect().page, at = { i: Math.max(0, Math.min(sheets.length - 1, here - 1)) };
-  const go = el('button', { className: 'fill', disabled: !set.printer, onclick: async () => {
-    const want = set.what === 'all' ? `1-${V.count}` : set.what === 'now' ? String(at.i + 1) : range(set.pages, V.count);
+  const choose = (k, label, options, cols, look) => tiles({ label, value: typeof set[k] === 'boolean' ? +set[k] : set[k], options, cols, look, live: (v) => { set[k] = isNaN(+v) ? v : +v; paint(); } });
+  const part = (title, ...kids) => el('section', { className: 'setcard' }, el('h2', { textContent: title }), ...kids);
+  const view = el('div', { className: 'pview' }), stage = el('div', { className: 'pstage', tabIndex: 0, 'aria-label': 'Preview' }), err = el('p', { className: 'err', role: 'alert' }), pages = el('input', { value: set.pages, placeholder: 'Such as 1-3, 5', 'aria-label': 'Pages to print', oninput: () => { set.pages = pages.value; err.textContent = ''; sum(); } });
+  const g = sect().page, at = { i: Math.max(0, Math.min(sheets.length - 1, here - 1)), z: 0 };
+  const want0 = () => (set.what === 'all' ? `1-${V.count}` : set.what === 'now' ? String(at.i + 1) : range(set.pages, V.count));
+  const count = (w) => (w || '').split(',').filter(Boolean).reduce((n, x) => { const [a, b = a] = x.split('-').map(Number); return n + b - a + 1; }, 0), some = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+  const go = el('button', { className: 'fill bigprint', disabled: !set.printer, onclick: async () => {
+    const want = want0();
     if (!want) { err.textContent = `Type pages between 1 and ${V.count}, such as 1-3, 5.`; return pages.focus(); }
-    go.disabled = true; go.textContent = 'Printing'; back();
+    go.disabled = true; back();
     try { await send(call, set, want); toast(`Sent to ${set.printer}`); } catch (e) { toast(String(e)); }
-  } }, 'Print');
+  } }, icon('print'), 'Print');
   const show = () => {
     // The page itself, drawn from the same layout.
     const s = sheets[at.i]; if (!s) return;
-    const { w, h } = s, room = view.getBoundingClientRect(), k = Math.min((room.width - 40) / w, (room.height - 70) / h, 1.2), c = st.cloneNode(true);
+    const { w, h } = s, room = stage.getBoundingClientRect(), full = Math.min((room.width - 48) / w, (room.height - 48) / h, 1.6), k = at.z || full, c = st.cloneNode(true);
     c.querySelectorAll('#tblui,#cctag,#grips,.boxedit').forEach((x) => x.remove()); c.removeAttribute('contenteditable'); c.querySelectorAll('[contenteditable]').forEach((x) => x.removeAttribute('contenteditable')); c.inert = true; c.style.zoom = 1; c.style.margin = 0; c.classList.remove('marks', 'grid'); c.style.position = 'absolute'; c.style.left = `${-s.x}px`; c.style.top = `${-s.y}px`;
     for (const [a, b] of [...st.querySelectorAll('*')].map((x, i) => [x, i]).filter(([x]) => x.shadowRoot)) { void b; const t = c.querySelector(`[data-o="${CSS.escape(a.closest('[data-o]')?.dataset.o || '')}"] .objtext`); if (t && !t.shadowRoot) { const r = t.attachShadow({ mode: 'open' }); r.adoptedStyleSheets = a.shadowRoot.adoptedStyleSheets; r.innerHTML = a.shadowRoot.innerHTML; } }
     const win = el('div', { className: 'pwin', style: `width:${w}px;height:${h}px;zoom:${k}` }, c);
-    const step = (d) => { at.i = Math.max(0, Math.min(V.count - 1, at.i + d)); show(); };
-    view.replaceChildren(win, el('div', { className: 'pnav' }, el('button', { 'aria-label': 'Previous page', disabled: !at.i, onclick: () => step(-1) }, icon('prevch')), el('span', { textContent: `${at.i + 1} of ${V.count}` }), el('button', { 'aria-label': 'Next page', disabled: at.i >= V.count - 1, onclick: () => step(1) }, icon('nextch'))));
+    stage.replaceChildren(win); shown = k; paint();
   };
-  const paint = () => { pages.hidden = set.what !== 'some'; };
-  page.classList.add('printing2');
-  page.append(el('div', { className: 'pset' }, el('h1', { textContent: 'Print' }), el('div', { className: 'two' }, go, field('Copies', el('input', { type: 'number', min: 1, max: 999, value: set.copies, onchange: (e) => { set.copies = Math.max(1, Math.min(999, +e.target.value || 1)); e.target.value = set.copies; } }))), err,
-    field('Printer', p.names.length ? pick('printer', p.names.map((n) => [n, n])) : el('p', { className: 'none', textContent: 'No printer is set up in Windows. Add one in Settings, or save a PDF.' })), pr,
-    field('Sides', pick('sides', [[0, 'Print on one side'], [1, 'Both sides, flip on long edge'], [2, 'Both sides, flip on short edge']])),
-    field('Order', pick('collate', [[1, 'Collated: 1,2,3  1,2,3'], [0, 'Uncollated: 1,1,1  2,2,2']])), field('Colour', pick('gray', [[0, 'Colour'], [1, 'Black and white']])),
-    el('p', { className: 'note', textContent: `Paper: ${Math.round((g.w / 72) * 254) / 10} × ${Math.round((g.h / 72) * 254) / 10} mm, ${g.w > g.h ? 'landscape' : 'portrait'}` }), el('div', { className: 'two' }, el('button', { onclick: () => { back(); run('pagesetup'); } }, 'Page setup'), el('button', { onclick: () => { back(); pdf(); } }, 'Save as PDF'))), view);
+  let shown = 1; const btn = (ic, label, f) => el('button', { className: 'i', title: label, 'aria-label': label, onclick: f }, ic.length > 1 ? icon(ic) : ic), step = (d) => { at.i = Math.max(0, Math.min(V.count - 1, at.i + d)); show(); stage.scrollTop = 0; }, zoom = (z) => { at.z = z && Math.max(.2, Math.min(3, z)); show(); };
+  const prev = btn('prev', 'Previous page', () => step(-1)), next = btn('next', 'Next page', () => step(1)), no = el('input', { inputMode: 'numeric', 'aria-label': 'Page shown', onchange: () => { at.i = Math.max(0, Math.min(V.count - 1, (parseInt(no.value, 10) || 1) - 1)); show(); }, onfocus: () => no.select() }), pct = el('button', { className: 'pct', title: 'Fit the whole page', onclick: () => zoom(0) });
+  const less = el('button', { className: 'i', title: 'Fewer copies', 'aria-label': 'Fewer copies', textContent: '−', onclick: () => copies(set.copies - 1) }), more = el('button', { className: 'i', title: 'More copies', 'aria-label': 'More copies', textContent: '+', onclick: () => copies(set.copies + 1) }), many = el('input', { inputMode: 'numeric', 'aria-label': 'Copies', onchange: () => copies(parseInt(many.value, 10)), onfocus: () => many.select() }), copies = (n) => { set.copies = Math.max(1, Math.min(999, n || 1)); paint(); };
+  many.onkeydown = (e) => { const d = { ArrowUp: 1, ArrowDown: -1 }[e.key]; if (d) { e.preventDefault(); copies(set.copies + d); } };
+  const total = el('p', { className: 'total', role: 'status' }), orders = part('Order', choose('collate', 'Order', [[1, 'Whole sets', ART.order(true), '1 2 3, then 1 2 3'], [0, 'Page by page', ART.order(false), '1 1, then 2 2, then 3 3']], 2));
+  const sum = () => { const n = count(want0()), sheetsN = Math.ceil(n / (set.sides ? 2 : 1)) * set.copies; total.textContent = n ? `${some(n, 'page')}${set.copies > 1 ? `, ${set.copies} copies` : ''}, on ${some(sheetsN, 'sheet')} of paper` : `Type pages between 1 and ${V.count}, such as 1-3, 5.`; };
+  const paint = () => { pages.hidden = set.what !== 'some'; orders.hidden = set.copies < 2; many.value = set.copies; less.disabled = set.copies < 2; prev.disabled = !at.i; next.disabled = at.i >= V.count - 1; no.value = at.i + 1; pct.textContent = `${Math.round(shown * 100)}%`; pct.setAttribute('aria-pressed', String(!at.z)); stage.classList.toggle('mono', !!set.gray); sum(); };
+  const near = (a, b) => Math.abs(a - b) < 2, name = [['A4', 595.3, 841.9], ['Letter', 612, 792], ['Legal', 612, 1008], ['A3', 841.9, 1190.6], ['A5', 419.5, 595.3], ['B5', 498.9, 708.7], ['Executive', 522, 756]].find(([, w, h]) => near(Math.min(g.w, g.h), w) && near(Math.max(g.w, g.h), h))?.[0] || 'Custom size', mm = (x) => Math.round((x / 72) * 25.4), wide = g.w > g.h;
+  const from = el('select', { 'aria-label': 'Printer', onchange: () => { set.printer = from.value; } }, p.names.map((n) => el('option', { value: n, textContent: n, selected: n === set.printer })));
+  page.classList.add('printing2'); view.append(stage, el('div', { className: 'pnav' }, prev, no, el('span', { textContent: `of ${V.count}` }), next, el('span', { className: 'gap' }), btn('−', 'Smaller', () => zoom(shown / 1.25)), pct, btn('+', 'Larger', () => zoom(shown * 1.25))));
+  stage.onkeydown = (e) => { const d = { PageDown: 1, PageUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { e.preventDefault(); step(d); } };
+  stage.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoom(shown * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); } }, { passive: false });
+  page.append(el('div', { className: 'pset' }, el('div', { className: 'ptop' }, el('h1', { textContent: 'Print' }), el('div', { className: 'pgo' }, go, el('div', { className: 'stepper', role: 'group', 'aria-label': 'Copies' }, less, many, more)), total, err),
+    part('Printer', p.names.length ? el('div', { className: 'pfrom' }, icon('print', true), from) : el('p', { className: 'none', textContent: 'No printer is set up in Windows. Add one in Settings, or save a PDF.' })),
+    part('Pages', choose('what', 'Pages', [['all', 'All', ART.pages('all')], ['now', 'This page', ART.pages('now')], ['some', 'Choose', ART.pages('some')]], 3), pages),
+    part('Sides', choose('sides', 'Sides', [[0, 'One side', ART.sides(0)], [1, 'Both, long edge', ART.sides(1), 'Turns like a book'], [2, 'Both, short edge', ART.sides(2), 'Turns like a wall calendar']], 3)), orders,
+    part('Colour', choose('gray', 'Colour', [[0, 'Colour', ART.ink(false)], [1, 'Black and white', ART.ink(true)]], 2)),
+    part('Paper', el('div', { className: 'paperline' }, ART.turn(wide ? 'l' : 'p'), el('span', {}, el('b', { textContent: `${name}, ${wide ? 'landscape' : 'portrait'}` }), el('small', { textContent: `${mm(g.w)} × ${mm(g.h)} mm` })), el('button', { className: 'line', onclick: () => { back(); run('pagesetup'); } }, 'Change'))),
+    el('button', { className: 'line withic', onclick: () => { back(); pdf(); } }, icon('pdf'), 'Save as PDF instead')), view);
   paint(); show(); go.focus({ focusVisible: false });
 }

@@ -1189,29 +1189,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "foolscap"
-version = "0.1.1"
-dependencies = [
- "aes 0.8.4",
- "base64 0.22.1",
- "cbc 0.1.2",
- "cfb",
- "getrandom 0.3.4",
- "lopdf",
- "quick-xml 0.38.4",
- "rfd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tauri",
- "tauri-build",
- "uuid",
- "webview2-com",
- "windows",
- "zip",
-]
-
-[[package]]
 name = "foreign-types"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2207,6 +2184,29 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "modulus-writer"
+version = "0.1.2"
+dependencies = [
+ "aes 0.8.4",
+ "base64 0.22.1",
+ "cbc 0.1.2",
+ "cfb",
+ "getrandom 0.3.4",
+ "lopdf",
+ "quick-xml 0.38.4",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tauri",
+ "tauri-build",
+ "uuid",
+ "webview2-com",
+ "windows",
+ "zip",
 ]
 
 [[package]]

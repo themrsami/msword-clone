@@ -77,11 +77,27 @@ function bar(d, id, title) {
 }
 /** Sheets of a window, one showing at a time. side: names down the left, for long lists of settings. */
 function sheets(list, build, side) {
-  const tabs = el('div', { className: side ? 'dside' : 'dtabs', role: 'tablist', 'aria-orientation': side ? 'vertical' : null }), pages = list.map((s) => el('div', { className: 'flds', role: 'tabpanel', 'aria-label': s.tab }, s.fields.filter(Boolean).map(build)));
+  const tabs = el('div', { className: side ? 'dside' : 'dtabs', role: 'tablist', 'aria-orientation': side ? 'vertical' : null }), pages = list.map((s) => el('div', { className: 'flds', role: 'tabpanel', 'aria-label': s.tab }, s.about ? el('p', { className: 'about', textContent: s.about }) : null, s.fields.filter(Boolean).map(build)));
   const show = (i, focus) => { [...tabs.children].forEach((b, k) => { b.setAttribute('aria-selected', String(k === i)); b.tabIndex = k === i ? 0 : -1; if (k === i && focus) b.focus(); }); pages.forEach((p, k) => p.classList.toggle('off', k !== i)); };
-  tabs.append(...list.map((s, i) => el('button', { type: 'button', role: 'tab', textContent: s.tab, onclick: () => show(i) })));
+  tabs.append(...list.map((s, i) => el('button', { type: 'button', role: 'tab', onclick: () => show(i) }, s.icon ? icon(s.icon) : null, s.tab)));
   tabs.onkeydown = (e) => { const n = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (n) { e.preventDefault(); show(([...tabs.children].indexOf(document.activeElement) + n + list.length) % list.length, true); } };
   show(0); return { tabs, pages: el('div', { className: 'dpages' }, pages), reveal: (n) => { const i = pages.findIndex((p) => p.contains(n)); if (i >= 0) show(i); } };
+}
+/**
+ * A choice shown as pictures instead of a closed list. options: [value, label, picture (icon name or element), note]
+ * look: '' picture over its name, 'row' picture beside name and note, 'list' a tall scrolling list, 'text' names only
+ */
+export function tiles({ id, label, value, options, cols, look = '', live }) {
+  const g = el('div', { id, className: `tiles ${look}`.trim(), role: 'radiogroup', 'aria-label': label, style: cols ? `--n:${cols}` : '' }), all = []; let now = value;
+  const paint = () => { const i = Math.max(0, all.findIndex((b) => b.v === String(now))); all.forEach((b, k) => { b.setAttribute('aria-checked', String(b.v === String(now))); b.tabIndex = k === i ? 0 : -1; }); };
+  const take = (b, focus) => { now = b.v; paint(); if (focus) b.focus(); b.scrollIntoView({ block: 'nearest' }); g.dispatchEvent(new Event('input', { bubbles: true })); live?.(now); };
+  for (const [v, name, art, note] of options) {
+    const b = el('button', { type: 'button', className: 'tile', role: 'radio', title: note && look !== 'row' && look !== 'list' ? note : null, onclick: () => take(b) }, art ? (typeof art === 'string' ? icon(art, look === 'row') : art) : null, el('span', {}, el('b', { textContent: name }), note && (look === 'row' || look === 'list') ? el('small', { textContent: note }) : null));
+    b.v = String(v); all.push(b);
+  }
+  g.append(...all);
+  g.onkeydown = (e) => { const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key], l = all.filter((b) => !b.hidden), i = l.indexOf(document.activeElement); if (!d || i < 0) return; e.preventDefault(); take(l[(i + d + l.length) % l.length], true); };
+  Object.defineProperty(g, 'value', { get: () => now, set: (v) => { now = v; paint(); } }); paint(); return g;
 }
 export function dialog({ title, fields = [], ok = 'OK', done, wide, cancel = 'Cancel', extra, onopen, danger, cls = '', side, live }) {
   closeMenu(false);
@@ -95,7 +111,9 @@ export function dialog({ title, fields = [], ok = 'OK', done, wide, cancel = 'Ca
     if (f.type === 'note') return el('p', { className: 'note', textContent: f.label });
     const id = `f-${f.id}`;
     let c;
-    if (f.type === 'check') { c = el('input', { type: 'checkbox', id, checked: !!f.value }); box[f.id] = () => c.checked; return el('label', { className: 'chk' }, c, f.label); }
+    if (f.type === 'check') { c = el('input', { type: 'checkbox', id, checked: !!f.value }); box[f.id] = () => c.checked; return f.note ? el('label', { className: 'chk set' }, el('span', {}, el('b', { textContent: f.label }), el('small', { textContent: f.note })), c) : el('label', { className: 'chk' }, c, f.label); }
+    if (f.type === 'tiles') { c = tiles({ ...f, id, live: () => { err.textContent = ''; f.live?.(values()); } }); box[f.id] = () => c.value; return el('div', { className: 'fld' }, f.label ? el('span', { className: 'lbl', textContent: f.label }) : null, c, f.help ? el('small', { textContent: f.help }) : null); }
+    if (f.type === 'edges') return el('div', { className: 'edgebox' }, ...[['t', 'Top'], ['l', 'Left'], ['r', 'Right'], ['b', 'Bottom']].map(([k, l]) => { const x = build({ id: k, type: 'check', label: l, value: f.value.includes(k) }); x.classList.add(`e-${k}`); return x; }), f.pic);
     if (f.type === 'select') { c = el('select', { id }, f.options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return el('option', { value: v, textContent: l, selected: String(v) === String(f.value) }); })); }
     else if (f.type === 'combo') { // a box to type in over a list to pick from
       c = el('input', { id, type: 'text', value: f.value ?? '', autocomplete: 'off', spellcheck: false, readOnly: !!f.fixed }); const l = el('div', { className: 'combo', role: 'listbox', 'aria-label': f.label }, f.options.map((o) => el('div', { role: 'option', textContent: o, style: f.style?.(o) || '', onclick: () => { c.value = o; near(false); c.dispatchEvent(new Event('input', { bubbles: true })); c.focus(); } })));

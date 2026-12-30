@@ -3,6 +3,8 @@ mod browse;
 mod embed;
 mod mail;
 mod words;
+#[cfg(test)]
+mod torture;
 mod docx_read;
 mod docx_write;
 mod math;
@@ -169,6 +171,7 @@ fn filters(kind: &str) -> (&'static str, &'static [&'static str]) {
 }
 #[tauri::command]
 async fn pick(window: WebviewWindow, app: State<'_, App>, kind: String, save: bool, name: Option<String>) -> Result<Option<String>, String> {
+    if out_of_sight() { return Ok(None) }
     let (label, ext) = filters(&kind);
     let mut d = rfd::AsyncFileDialog::new().set_parent(&window).add_filter(label, ext);
     if let Some(n) = name {
@@ -217,7 +220,7 @@ async fn make_dir(dir: String, name: String) -> Result<String, String> {
     std::fs::create_dir(&p).map_err(|e| explain(&p, &e))?;
     Ok(p.to_string_lossy().into_owned())
 }
-/// Settles on a file or folder picked in Foolscap's own window. From here on the page may use it.
+/// Settles on a file or folder picked in Modulus Writer's own window. From here on the page may use it.
 #[tauri::command]
 async fn choose(app: State<'_, App>, dir: String, name: String, kind: String, save: bool) -> Result<Value, String> {
     if kind == "folder" { if !Path::new(&dir).is_dir() { return Err("That folder isn’t there any more.".into()) } app.allow(&dir); return Ok(serde_json::json!({ "path": dir })) }
@@ -515,10 +518,13 @@ unsafe fn print_to_pdf(v: tauri::webview::PlatformWebview, path: &Path, w: f64, 
     })))
 }
 
+/// True while the automatic tests run: nothing may then open on the real desktop.
+fn out_of_sight() -> bool { cfg!(debug_assertions) && std::env::var_os("FOOLSCAP_HIDE").is_some() }
 /// Shows a document the person already uses in its folder.
 #[tauri::command]
 fn show_file(app: State<App>, path: String) -> Result<(), String> {
     let p = app.check(&path)?;
+    if out_of_sight() { return Ok(()) }
     std::process::Command::new("explorer.exe").arg("/select,").arg(p).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 /// Web and mail links only. Never files or other programs.
@@ -532,6 +538,7 @@ fn open_link(url: String) -> Result<(), String> {
     shell(u)
 }
 fn shell(u: &str) -> Result<(), String> {
+    if out_of_sight() { return Ok(()) }
     use windows::{core::{w, HSTRING}, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
     let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(u), None, None, SW_SHOWNORMAL) };
     if r.0 as usize > 32 { Ok(()) } else { Err("Windows couldn't open that.".into()) }
@@ -543,6 +550,7 @@ fn screen_clip() -> Result<(), String> {
 /// Windows' own voice typing panel (Win+H) types into the focused document.
 #[tauri::command]
 fn voice_typing() -> Result<(), String> {
+    if out_of_sight() { return Ok(()) }
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let key = |k: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
     let seq = [key(VK_LWIN, false), key(VK_H, false), key(VK_H, true), key(VK_LWIN, true)];
@@ -554,10 +562,12 @@ fn spawn(app: &AppHandle, start: Value) -> Result<(), String> {
     let st = app.state::<App>();
     let label = format!("doc-{}", st.next.fetch_add(1, Ordering::Relaxed));
     st.start.lock().unwrap().insert(label.clone(), start);
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title("Foolscap").inner_size(1360.0, 860.0).min_inner_size(760.0, 480.0)
-        .center().decorations(false).shadow(true).enable_clipboard_access().disable_drag_drop_handler()
-        .build().map_err(|e| e.to_string())
+    let w = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+        .title("Modulus Writer").inner_size(1360.0, 860.0).min_inner_size(760.0, 480.0)
+        .center().decorations(false).shadow(true).enable_clipboard_access().disable_drag_drop_handler();
+    // The automatic tests run out of sight, so that they never cover someone's work.
+    let w = if out_of_sight() { w.position(20000.0, 0.0).skip_taskbar(true).focused(false) } else { w };
+    w.build().map_err(|e| e.to_string())
         // The browser's own keys (its print window, find bar, reload) have no place in a word processor.
         .and_then(|w| w.with_webview(|v| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
@@ -588,6 +598,7 @@ fn focus_window(app: AppHandle, label: String) {
 }
 #[tauri::command]
 fn arrange_windows(app: AppHandle, side: bool) -> Result<(), String> {
+    if out_of_sight() { return Ok(()) }
     let mut v: Vec<_> = app.webview_windows().into_iter().collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     let Some(m) = v.first().and_then(|w| w.1.current_monitor().ok().flatten()) else { return Ok(()) };
@@ -627,5 +638,5 @@ fn main() {
             new_window, start_with, windows_open, focus_window, arrange_windows
         ])
         .run(tauri::generate_context!())
-        .expect("Foolscap could not start");
+        .expect("Modulus Writer could not start");
 }

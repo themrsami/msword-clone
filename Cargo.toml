@@ -1,8 +1,8 @@
 [package]
-name = "foolscap"
-version = "0.1.1"
+name = "modulus-writer"
+version = "0.1.2"
 edition = "2021"
-description = "Foolscap, a free Microsoft Word alternative for Windows that opens, edits and saves DOCX files. A product of modulustools.com"
+description = "Modulus Writer, a free Microsoft Word alternative for Windows that opens, edits and saves DOCX files. A product of modulustools.com"
 authors = ["modulustools.com"]
 homepage = "https://modulustools.com"
 repository = "https://github.com/themrsami/msword-clone"

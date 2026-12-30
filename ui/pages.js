@@ -1,6 +1,6 @@
 // Fitting things to pages: footnotes at the foot of the page that mentions them, and vertical alignment.
 // Nothing here is part of the document. Breaks are zero-length marks, taken out before a snapshot or a save.
-import { D, el, hooks, styleOf, PT, J } from './model.js';
+import { D, el, hooks, styleOf, PT, J, rules } from './model.js';
 import { clearAround } from './around.js';
 import { E, getSel, setSel, cut, tidy, plen, rangeOf } from './editor.js';
 
@@ -33,12 +33,12 @@ const after = (p) => (p.dataset.styled ? (styleOf(p.dataset.s).sa || 0) * PT : 2
 export function fitNotes(frames, zoom) {
   rule ??= document.head.appendChild(el('style'));
   const every = [...E.body.querySelectorAll('.noteref')].filter((r) => !r.closest('.notes')), refs = every.filter((r) => isFoot(r.dataset.note)), tails = D.doc.endsec && frames.length ? every.filter((r) => !isFoot(r.dataset.note)) : [];
-  if (!refs.length && !tails.length) { clear(); rule.textContent = ''; last = ''; kept = null; return null; }
+  if (!frames.length || !refs.length && !tails.length) { clear(); rules(rule, ''); last = ''; kept = null; return null; }
   const key = () => JSON.stringify(frames.map(({ host, ...f }) => f)) + D.doc.styles.length + E.body.innerHTML;
   if (kept && last === key()) return kept;
   busy = true; clear();
   const W = frames[frames.length - 1].width, sel = (id) => `.notes p[data-note="${CSS.escape(id)}"]`, base = `${[...refs, ...tails].map((r) => sel(r.dataset.note)).join(',')}{position:absolute;box-sizing:border-box;width:${W}px;left:0;top:0;margin:0!important}${!tails.length && Object.keys(D.doc.notes).some((k) => !isFoot(k) && E.body.querySelector(`.noteref[data-note="${CSS.escape(k)}"]`)) ? '' : '#doc .notes{border:0;margin:0;padding:0;height:0}'}`;
-  rule.textContent = base;
+  rules(rule, base);
   // The headings a table repeats stand where its pages begin, so they are set again after each cut.
   const heads = E.body.querySelector('table[data-header]') ? () => repeatHeads(frames, zoom) : () => {}; heads();
   const box = E.body.querySelector('.notes'), high = new Map([...refs, ...tails].map((r) => { const p = box?.querySelector(`p[data-note="${CSS.escape(r.dataset.note)}"]`); return [r, p ? p.getBoundingClientRect().height / zoom + after(p) : 0]; })), out = [];
@@ -95,7 +95,7 @@ export function setNotes(kept, zoom, over, origin) {
     over.append(el('i', { className: 'fnline', style: `left:${(hr.left - origin.left) / zoom + o.col * o.f.colStep}px;top:${(hr.top - origin.top) / zoom + y0 - 6}px` })); }
   // A row that goes on over the page ends above the notes, with its own line.
   for (const o of kept.list) if (o.split) { css += `${o.ids.filter((id) => id !== o.from).map(kept.sel).join(',') || 'x'}{background:var(--paper,#fff);box-shadow:0 0 0 7px var(--paper,#fff);clip-path:inset(-7px -2px -7px -2px)}`; }
-  rule.textContent = css;
+  rules(rule, css);
 }
 /** Endnotes that belong at the end of their own section stand right under its last line. */
 function ends(kept, zoom, over, origin, home, add) {
@@ -114,22 +114,43 @@ function lineStart(p, q) { let a = 0, b = plen(p); while (a < b) { const m = (a 
 let vrule;
 /** Middle or bottom: move down the first block of each page that has room left over. */
 export function alignPages(list, zoom) {
-  vrule ??= document.head.appendChild(el('style')); vrule.textContent = ''; let css = '';
+  vrule ??= document.head.appendChild(el('style')); let css = ''; rules(vrule, '');
   for (const { host, th, rowStep, va, pick } of list) {
     if (va !== 'middle' && va !== 'bottom') continue;
     const hr = host.getBoundingClientRect(), rows = new Map();
     [...host.children].forEach((b, n) => { if (b.classList.contains('notes')) return; const r = [...b.getClientRects()]; if (!r.length) return; const a = r[0], z = r[r.length - 1], row = (y) => Math.floor(((y - hr.top) / zoom + 2) / rowStep), ra = row(a.top), rz = row(z.bottom - 3); if (!rows.has(ra)) rows.set(ra, { n: n + 1, b, ok: !ra || b.dataset.pb }); const q = rows.get(rz) || rows.set(rz, {}).get(rz); q.end = (z.bottom - hr.top) / zoom - rz * rowStep; });
     for (const q of rows.values()) { const free = th - q.end - 1; if (!q.ok || !(free > 2)) continue; css += `${pick}>:nth-child(${q.n}){margin-top:${(parseFloat(getComputedStyle(q.b).marginTop) + (va === 'middle' ? free / 2 : free)).toFixed(1)}px!important}`; }
   }
-  vrule.textContent = css;
+  rules(vrule, css);
 }
 
-let hrule;
+let hrule, held = null;
+/** Where every row of the tables with headings stands. While this stays the same, so do the headings. */
+function standing(frames, zoom) {
+  const tables = [], at = [zoom]; let far = 0;
+  for (const f of frames) {
+    const hr = f.host.getBoundingClientRect(), kids = new Map(); at.push(f.th, f.rowStep, f.colStep, f.n);
+    for (const t of f.host.querySelectorAll(':scope > table[data-header], :scope > .run > table[data-header]')) {
+      if (!kids.has(t.parentNode)) kids.set(t.parentNode, new Map([...t.parentNode.children].map((c, i) => [c, i])));
+      tables.push(t); at.push('t', kids.get(t.parentNode).get(t), t.dataset.t);
+      for (const r of t.rows) { const q = r.getClientRects(); at.push(q.length); for (const b of q) at.push(Math.round((b.left - hr.left) / zoom), Math.round((b.top - hr.top) * 2 / zoom), Math.round(b.height * 2 / zoom)); for (const c of r.cells) at.push(c.children.length); far++; }
+    }
+  }
+  return { tables, far, key: at.join() };
+}
 /** Tables marked to repeat their first row: make room at the top of each later page, and draw the row there. */
 export function repeatHeads(frames, zoom) {
-  hrule ??= document.head.appendChild(el('style')); const ban = new Set();
+  hrule ??= document.head.appendChild(el('style'));
+  const now = frames.length ? standing(frames, zoom) : null;
+  if (now && held && now.key === held.key && now.tables.every((t, i) => t === held.tables[i]) && held.out.every((o) => o.tr.isConnected)) return held.out;
+  held = null; const out = findHeads(frames, zoom);
+  if (now?.far) held = { ...standing(frames, zoom), out };
+  return out;
+}
+function findHeads(frames, zoom) {
+  const ban = new Set();
   for (let n = 0; n < 5; n++) {
-    hrule.textContent = ''; const out = []; let css = '';
+    rules(hrule, ''); const out = []; let css = '';
     // Room made in one run of pages can't move another, so all runs go on side by side and the pages are set out once for each step.
     const one = function* (f) { for (const t of f.host.querySelectorAll(':scope > table[data-header], :scope > .run > table[data-header]')) {
       const rows = [...t.rows]; if (rows.length < 2) continue;

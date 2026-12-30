@@ -23,6 +23,8 @@ export const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) 
 /* ---------- styles ---------- */
 
 /** The page's rules again, for text that lives inside shapes. */
+/** Fills a style element. Writing the same rules again would make the browser work out the look of the whole document afresh. */
+export const rules = (e, css) => { if (e.textContent !== css) e.textContent = css; };
 export const boxSheet = new CSSStyleSheet();
 export const boxRules = () => boxSheet.replaceSync(`.paper{min-width:0;font-family:Calibri,sans-serif;color:#242424;line-height:normal;text-align:start;white-space:normal}${[...document.styleSheets].flatMap((s) => { try { return [...s.cssRules]; } catch { return []; } }).filter((r) => /^\\.(paper|atom|obj|lead|tab|field)/.test(r.selectorText || '')).map((r) => r.cssText).join('')}${styleCss()}`);
 
@@ -136,7 +138,7 @@ const ord = (i) => i + (['th', 'st', 'nd', 'rd'][(i % 100 >> 3 ^ 1) && i % 10] |
 export const FMT = { decimal: String, lowerLetter: (i) => alpha(i), upperLetter: (i) => alpha(i).toUpperCase(), lowerRoman: (i) => roman(i), upperRoman: (i) => roman(i).toUpperCase(), decimalZero: (i) => String(i).padStart(2, '0'), ordinal: ord, none: () => '' };
 export const pageText = (i) => { const q = hooks.pageNo?.(i), p = D.doc.page; return q ? (FMT[q.fmt] || String)(q.no) : (FMT[p.nfmt] || String)(i + (p.nstart ?? 1) - 1); };
 export function marker(kind, lvl, counts, def) {
-  if (def?.[lvl]?.f) return def[lvl].f === 'bullet' ? def[lvl].t : def[lvl].t.replace(/%(\d)/g, (_, k) => ((!def[lvl].lgl && FMT[def[k - 1]?.f]) || String)(counts[k - 1] ?? 1));
+  if (def?.[lvl]?.f) return def[lvl].f === 'bullet' ? def[lvl].t || '•' : (def[lvl].t || '').replace(/%(\d)/g, (_, k) => ((!def[lvl].lgl && FMT[def[k - 1]?.f]) || String)(counts[k - 1] ?? 1));
   if (BULLETS[kind]) return BULLETS[kind][lvl % 3];
   if (kind === 'multi') return counts.slice(0, lvl + 1).map((c) => c || 1).join('.');
   return num((CYCLES[kind] || 'dai')[lvl % 3], counts[lvl]) + (kind === 'paren' ? ')' : '.');
@@ -544,7 +546,7 @@ export function renderTable(t) {
     const tr = el('tr');
     for (const c of r) {
       const td = dressCell(el('td'), c);
-      td.append(renderBlocks(c.blocks?.length ? c.blocks : [{ k: 'p' }]));
+      td.append(renderBlocks(c.blocks?.length ? c.blocks : [{ k: 'p' }])); if (td.lastElementChild.nodeName !== 'P') td.append(renderP({})); // a cell always ends in a paragraph
       tr.append(td);
     }
     e.tBodies[0].append(tr);

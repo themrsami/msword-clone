@@ -1,6 +1,6 @@
-# Foolscap features
+# Modulus Writer features
 
-Everything in [Foolscap](../README.md), the free Microsoft Word alternative by [modulustools.com](https://modulustools.com). Limits are noted beside the feature.
+Everything in [Modulus Writer](../README.md), the free Microsoft Word alternative by [modulustools.com](https://modulustools.com). Limits are noted beside the feature.
 
 ## Files
 - Open `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc`, `.rtf`, `.odt`, `.txt`, `.md`
@@ -85,11 +85,12 @@ Everything in [Foolscap](../README.md), the free Microsoft Word alternative by [
 
 ## View
 - Print Layout, Web Layout, Draft, Outline, Read Mode, Focus
+- Go to a page, heading, table, picture or bookmark (Ctrl+G)
 - Split view, New Window, side by side pages, zoom
 - Rulers, gridlines, formatting marks
 - Light and dark mode
 - Customise the ribbon; KeyTips with Alt
 
 ## Print
-- Preview, copies, page ranges, two-sided, collation, colour
+- Preview with zoom, copies, page ranges, two-sided, collation, colour
 - Documents with more than one paper size

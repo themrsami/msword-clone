@@ -11,15 +11,17 @@ import { ask, dialog, toast, fail, icon, pane } from './ui.js';
 
 const T = window.__TAURI__;
 const invoke = (c, a) => T.core.invoke(c, a);
-export const call = (c, a) => (c === 'pick' ? choose(a, invoke) : invoke(c, a));
+/** Half of an emoji cannot be written to a file, and one would stop the whole document from saving. */
+const sound = (o) => { for (const k in o) { const v = o[k]; if (typeof v === 'string') { if (!v.isWellFormed()) o[k] = v.toWellFormed(); } else if (v && typeof v === 'object') sound(v); } return o; };
+export const call = (c, a) => (c === 'pick' ? choose(a, invoke) : invoke(c, /^(save_|keep_)/.test(c) && a ? sound(a) : a));
 const $ = (id) => document.getElementById(id);
 export const S = { path: null, pass: null, lost: [], untitled: 'Document1', settings: {}, autosave: false };
 export const nameOf = (p) => p?.split(/[\\/]/).pop() || S.untitled;
 
 export function title() {
   const n = nameOf(S.path).replace(/\.(docx|docm|dotx|doc|rtf|odt)$/i, ''), dirty = isDirty(), label = D.doc?.meta.label;
-  T.window.getCurrentWindow().setTitle(`${n}${label ? ` (${label})` : ''} – Foolscap`).catch(() => {});
-  $('fname').textContent = `${n}  -  Foolscap`;
+  T.window.getCurrentWindow().setTitle(`${n}${label ? ` (${label})` : ''} – Modulus Writer`).catch(() => {});
+  $('fname').textContent = `${n}  -  Modulus Writer`;
   $('st-save').textContent = !D.doc ? '' : dirty ? 'Unsaved changes' : S.path ? 'Saved' : '';
 }
 
@@ -51,7 +53,7 @@ export function show(doc, path = null, lost = [], pass = null) {
   resetHistory(); title(); shown.forEach((f) => f());
   if (moved) tabStops();
   if (document.fonts.status !== 'loaded') document.fonts.ready.then(() => schedule(50));
-  if (lost.length) toast(`This file has parts Foolscap can’t keep: ${lost.join(', ')}. Your original stays as it is unless you replace it.`, null, true);
+  if (lost.length) toast(`This file has parts Modulus Writer can’t keep: ${lost.join(', ')}. Your original stays as it is unless you replace it.`, null, true);
 }
 const shown = []; export const onShow = (f) => shown.push(f);
 function closeMarginQuiet() { if (E.root !== E.body) { E.root = E.body; $('stack').classList.remove('margins'); } }
@@ -84,7 +86,7 @@ export async function save(as = false, quiet = false, kind = null) {
       if (quiet) return false;
       const a = await ask(`Replace ${nameOf(path)}?`, `Saving over it will remove: ${S.lost.join(', ')}. A copy keeps your original whole.`, [[null, 'Cancel'], ['replace', 'Replace original'], ['copy', 'Save a copy', 'fill']]);
       if (!a) return false;
-      if (a === 'copy') { as = true; path = path.replace(SAVES, ' (Foolscap).$1'); }
+      if (a === 'copy') { as = true; path = path.replace(SAVES, ' (Modulus Writer).$1'); }
     }
     const ext = kind || ext0 || 'docx', gone = FP.wontKeep(ext);
     if (gone.length && (quiet || S.warned !== path)) {
@@ -215,9 +217,9 @@ export async function home(to = 'home') {
   if (sec === 'saveas') page.append(el('h1', { textContent: 'Save As' }), acts(FP.KINDS.map(([k, t, n]) => [k === 'docx' ? 'saveas' : 'doc', `${t} (.${k})`, n, () => { leaveHome(); save(true, false, k); }])));
   if (sec === 'print') FP.printPage(page, { call, now: hereNow, view: (v) => { S.view = v; }, back: leaveHome, pdf: exportPdf, run: S.run });
   if (sec === 'export') page.append(el('h1', { textContent: 'Export' }), acts([['pdf', 'PDF', 'Keeps the layout exactly as you see it.', () => { leaveHome(); exportPdf(); }], ['web', 'Web page', 'One HTML file with its pictures inside.', () => { leaveHome(); exportText(true); }], ['doc', 'Plain text', 'Words only, without formatting.', () => { leaveHome(); exportText(); }]]));
-  if (sec === 'info') { const c = countWords(), m = doc.meta, f = files.find((x) => x.path === S.path); page.append(el('h1', { textContent: nameOf(S.path) }), acts([['lock', doc.readonly || doc.guard?.edit ? 'Stop protection' : 'Restrict editing', doc.readonly || doc.guard?.edit ? 'Editing is limited in this document.' : 'Stop accidental changes to this document.', cmd('lock')], ['lock', S.pass ? 'Change or remove password' : 'Encrypt with password', S.pass ? 'This file needs a password to open.' : 'Ask for a password before anyone can open the file.', () => { leaveHome(); FP.lockFile(S, title); }], ['history', 'Version history', 'Open an earlier save of this file.', () => { leaveHome(); FP.versionsDialog(S, call, openVersion); }], ['info', 'Inspect document', 'Find comments, names and hidden text before you send it.', () => { leaveHome(); FP.inspect(); }], ['access', 'Check accessibility', 'Find parts that are hard to read with a screen reader.', cmd('access')], ['props', 'Edit properties', 'Title, author, subject and keywords.', cmd('props')]]), el('dl', { className: 'facts' }, [['Location', S.path || 'Not saved yet'], f && ['Last opened', ago(f.opened)], ['Pages', V.count], ['Words', c.words.toLocaleString()], ['Title', m.title || 'None'], ['Author', m.author || 'None'], ['Label', m.label || 'None']].filter(Boolean).flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })]))); }
+  if (sec === 'info') { const c = countWords(), m = doc.meta, f = files.find((x) => x.path === S.path); page.append(el('h1', { textContent: nameOf(S.path) }), el('div', { className: 'infos' }, acts([['lock', doc.readonly || doc.guard?.edit ? 'Stop protection' : 'Restrict editing', doc.readonly || doc.guard?.edit ? 'Editing is limited in this document.' : 'Stop accidental changes to this document.', cmd('lock')], ['lock', S.pass ? 'Change or remove password' : 'Encrypt with password', S.pass ? 'This file needs a password to open.' : 'Ask for a password before anyone can open the file.', () => { leaveHome(); FP.lockFile(S, title); }], ['history', 'Version history', 'Open an earlier save of this file.', () => { leaveHome(); FP.versionsDialog(S, call, openVersion); }], ['info', 'Inspect document', 'Find comments, names and hidden text before you send it.', () => { leaveHome(); FP.inspect(); }], ['access', 'Check accessibility', 'Find parts that are hard to read with a screen reader.', cmd('access')], ['props', 'Edit properties', 'Title, author, subject and keywords.', cmd('props')]]), el('div', { className: 'infocard' }, el('h2', { textContent: 'About this document' }), el('dl', { className: 'facts' }, [['Location', S.path || 'Not saved yet'], f && ['Last opened', ago(f.opened)], ['Pages', V.count], ['Words', c.words.toLocaleString()], ['Title', m.title || 'None'], ['Author', m.author || 'None'], ['Label', m.label || 'None']].filter(Boolean).flatMap(([a, b]) => [el('dt', { textContent: a }), el('dd', { textContent: b })]))))); }
   h.className = doc ? 'full' : '';
-  h.replaceChildren(el('div', { className: 'top', 'data-tauri-drag-region': '' }, el('span', { className: 'logo' }), doc ? `${nameOf(S.path).replace(/\.docx$/i, '')}  -  Foolscap` : 'Foolscap'), rail, page);
+  h.replaceChildren(el('div', { className: 'top', 'data-tauri-drag-region': '' }, el('span', { className: 'logo' }), doc ? `${nameOf(S.path).replace(/\.docx$/i, '')}  -  Modulus Writer` : 'Modulus Writer'), rail, page);
   h.hidden = false; $('app').hidden = true;
 }
 function fileList(files) {
@@ -230,7 +232,7 @@ function fileList(files) {
   };
   const pills = el('div', { className: 'pills' }), paint = () => pills.replaceChildren(...[['recent', 'Recent'], ['fav', 'Favorites']].map(([k, l]) => el('button', { textContent: l, 'aria-pressed': String(only === k), onclick: () => { only = k; paint(); show2(); } })));
   paint(); show2();
-  return [el('div', { className: 'hd2', style: 'margin:0' }, pills, el('div', { className: 'seek' }, icon('search'), el('input', { type: 'search', placeholder: 'Search for a file', 'aria-label': 'Search for a file', oninput: (e) => { query = e.target.value; show2(); } }))), el('div', { className: 'hdr' }, el('span', { textContent: 'Name' }), el('span', { textContent: 'Last opened' })), list];
+  return [el('div', { className: 'hd2', style: 'margin:0' }, pills, el('div', { className: 'seek' }, icon('search'), el('input', { type: 'search', placeholder: 'Search for a file', 'aria-label': 'Search for a file', oninput: (e) => { query = e.target.value; show2(); } })), el('button', { className: 'fill openb', title: 'Open a file from this computer (Ctrl+O)', onclick: openFile }, icon('folderopen'), 'Open file')), el('div', { className: 'hdr' }, el('span', { textContent: 'Name' }), el('span', { textContent: 'Last opened' })), list];
 }
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('home').hidden && D.doc && !document.querySelector('dialog[open]')) { e.stopImmediatePropagation(); leaveHome(); } }, true);
 

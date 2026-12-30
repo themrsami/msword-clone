@@ -1,11 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Foolscap">
-  <defs>
-    <linearGradient id="tile" x1=".1" y1="0" x2=".9" y2="1"><stop offset="0" stop-color="#1BA88B"/><stop offset=".55" stop-color="#0D7563"/><stop offset="1" stop-color="#07493F"/></linearGradient>
-    <linearGradient id="fold" x1="0" y1="1" x2=".7" y2=".3"><stop offset="0" stop-color="#F2603C"/><stop offset="1" stop-color="#FF9470"/></linearGradient>
-    <linearGradient id="arm" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#C9E5DE"/><stop offset=".4" stop-color="#fff"/></linearGradient>
-  </defs>
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#tile)"/>
-  <path d="M168 96h140v92H228v204a24 24 0 0 1-24 24h-36a24 24 0 0 1-24-24V120a24 24 0 0 1 24-24z" fill="#fff"/>
-  <path d="M308 96l92 92h-76a16 16 0 0 1-16-16z" fill="url(#fold)"/>
-  <path d="M228 232h112a16 16 0 0 1 16 16v44a24 24 0 0 1-24 24H228z" fill="url(#arm)"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Modulus Writer"><defs><linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="80" y1="330" x2="436" y2="200"><stop offset="0" stop-color="#FF9F2E"/><stop offset=".48" stop-color="#FF4376"/><stop offset="1" stop-color="#7C3AF5"/></linearGradient></defs><rect x="19" y="19" width="474" height="474" rx="109" fill="#fff" stroke="#D3D9DD" stroke-width="6"/><path d="M82 352C158 340 244 238 230 158c-7-42-60-34-69 24C150 256 166 372 230 372c66 0 132-122 118-212c-7-42-60-34-69 24C268 258 284 372 342 372c40 0 66-26 88-62" fill="none" stroke="url(#ink)" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/></svg>

@@ -455,6 +455,8 @@ impl W<'_> {
             let n = self.list_no(p.lid.unwrap_or(1), k);
             let _ = write!(tail, "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{}\"/></w:numPr>", p.lvl.min(8), n + 1);
         }
+        // A numbered style with the number taken off this paragraph.
+        else if self.d.styles.iter().any(|s| s.num.is_some() && Some(&s.id) == p.style.as_ref()) { tail.push_str("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>"); }
         if p.nl { tail.push_str("<w:suppressLineNumbers/>"); }
         if let Some(b) = &p.bd {
             tail += &borders(b, &p.bdc.as_deref().map(hex).unwrap_or("auto".into()), p.bds.as_deref(), p.bdw, p.bdp);

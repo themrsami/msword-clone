@@ -145,6 +145,8 @@ export function calc(src, cell) {
   const [, f, pic] = src.match(/^=?\s*(.*?)\s*(?:\\#\s*"([^"]*)"\s*)?$/) || [];
   try { const v = math(f); if (!isFinite(v)) return '!Zero divide'; const dp = pic ? (pic.match(/\.(0+)/)?.[1].length || 0) : null, n = dp == null ? String(+v.toFixed(6)) : (/,/.test(pic) ? v.toLocaleString('en', { minimumFractionDigits: dp, maximumFractionDigits: dp }) : v.toFixed(dp)); return pic ? (pic.match(/^[^#0.,]*/)[0] + n + (/%$/.test(pic) ? '%' : '')) : n; } catch { return '!Syntax error'; }
 }
+/** Rows left without a cell of their own go, and what reached over them gets shorter. */
+function tight(t) { for (let i = t.rows.length - 1; i >= 0; i--) { const r = t.rows[i]; if (r.cells.length) continue; new Set(gridOf(t)[i]).forEach((k) => { if (k.rowSpan > 1) k.rowSpan--; }); r.remove(); } }
 export function tableOp(op) {
   const c = cellNow(), t = tableNow();
   if (!t || E.locked) return;
@@ -191,7 +193,7 @@ export function tableOp(op) {
     if (n >= w) return tableOp('delete');
     for (let i = 0; i < n; i++) new Set(gridOf(t).map((r) => r[x0])).forEach((k) => { if (k.colSpan > 1) k.colSpan--; else k.remove(); });
     cols.splice(x0, n); setCols(t, cols);
-    [...body.rows].forEach((r) => { if (!r.cells.length) r.remove(); });
+    tight(t);
     to = gridOf(t)[y]?.[Math.min(x0, cols.length - 1)] || t.querySelector('td');
   } else if (op === 'delete') {
     let q = t.nextElementSibling;
@@ -203,7 +205,7 @@ export function tableOp(op) {
     const { y0, x0, y1, x1 } = cellBox(t, picked[0], picked[picked.length - 1]);
     const keep = g[y0][x0], rest = new Set(g.slice(y0, y1).flatMap((r) => r.slice(x0, x1))); rest.delete(keep);
     rest.forEach((k) => { if (k.textContent || k.querySelector('.atom')) { if (!keep.textContent && !keep.querySelector('.atom')) keep.replaceChildren(); keep.append(...k.children); } k.remove(); });
-    keep.colSpan = x1 - x0; keep.rowSpan = y1 - y0; to = keep;
+    keep.colSpan = x1 - x0; keep.rowSpan = y1 - y0; to = keep; tight(t);
   } else if (op === 'split') {
     if (c.colSpan * c.rowSpan === 1) {
       const half = cols[x] / 2; cols.splice(x, 1, half, half);
@@ -288,6 +290,7 @@ export function syncNotes() {
   const want = [...order.footnote, ...order.endnote];
   if (want.some((p, i) => box.children[i] !== p)) box.replaceChildren(...want);
 }
+hooks.notes = syncNotes; // numbered before the step is kept, so that no second step follows
 export function addNote(kind) {
   if (E.root !== E.body || getSel().start.p.dataset.note) return 'Notes go in the main text. Click there first.';
   let i = 1; while (D.doc.notes[`n${i}`]) i++;
@@ -316,6 +319,7 @@ export function goTo(node) {
 
 /** Replace the generated block `gen` at the caret, or refresh it where it already is. */
 function generate(gen, build, insertNew) {
+  if (!hooks.paged()) return hooks.onPaper(() => generate(gen, build, insertNew)); // a list of page numbers needs pages
   const old = [...E.body.querySelectorAll(`p[data-gen="${gen}"]`)];
   if (!old.length && !insertNew) return false;
   let first = old[0];
@@ -362,7 +366,9 @@ export function figures(insertNew, label) {
   const one = (l, fresh) => { const gen = l === 'Figure' ? 'tof' : `tof:${l}`, w = wordLook(gen, 'TableofFigures'); return generate(gen, () => { const c = captions(l); return c.length ? c.map((x) => w ? wordLine(w, x.text, pageText(pageOf(x.p)), markPlace(x.p)) : line(x.text, pageText(pageOf(x.p)), 0, markPlace(x.p))) : [say(`Captions labelled ${l} will be listed here.`)]; }, fresh); };
   if (label) return one(label, insertNew);
   const have = [...new Set([...E.body.querySelectorAll('p[data-gen^=tof]')].map((p) => p.dataset.gen.slice(4) || 'Figure'))];
-  return have.map((l) => one(l, false)).length > 0;
+  const was = E.hold; E.hold = true; try { have.forEach((l) => one(l, false)); } finally { E.hold = was; } // all of them are one step to undo
+  if (have.length) commit();
+  return have.length > 0;
 }
 export const captions = (label) => bodyParas().filter((p) => p.querySelector(label ? `[data-f^="SEQ ${label} "]` : '[data-f^="SEQ "]') && !p.dataset.gen).map((p) => ({ p, text: [...p.childNodes].map((c) => c.textContent).join('').trim() }));
 function marks(kind) {
@@ -425,9 +431,11 @@ export function bookmarkNames(all) { return [...E.body.querySelectorAll('.bm[dat
 function placeText(c, name) {
   const b = E.body.querySelector(`.bm[data-bm="${CSS.escape(name)}"]`), p = b?.closest('p'); if (!p) return null;
   if (/\\[rnw]\b/.test(c)) return (p.dataset.mk || '0').replace(/\.$/, '');
-  if (c.includes('fs-label')) return p.textContent.match(/^\s*(\S+\s+\d+)/)?.[1] || p.textContent.trim();
-  const z = E.body.querySelector(`.bm[data-be="${CSS.escape(name)}"]`); if (!z || !(b.compareDocumentPosition(z) & 4)) return p.textContent.trim();
-  const r = document.createRange(); r.setStartAfter(b); r.setEndBefore(z); const f = r.cloneContents(); f.querySelectorAll('[data-del],[data-hide]').forEach((x) => x.remove()); return f.textContent.trim() || p.textContent.trim();
+  // A reference inside the very words it repeats leaves itself out, or it would grow at every update.
+  const bare = (n) => { const k = n.cloneNode(true); k.querySelectorAll('[data-f]').forEach((f) => { if (/^REF\s+(\S+)/.exec(f.dataset.f)?.[1] === name) f.remove(); }); return k.textContent.trim(); };
+  if (c.includes('fs-label')) return bare(p).match(/^(\S+\s+\d+)/)?.[1] || bare(p);
+  const z = E.body.querySelector(`.bm[data-be="${CSS.escape(name)}"]`); if (!z || !(b.compareDocumentPosition(z) & 4)) return bare(p);
+  const r = document.createRange(); r.setStartAfter(b); r.setEndBefore(z); const f = r.cloneContents(); f.querySelectorAll('[data-del],[data-hide]').forEach((x) => x.remove()); return bare(f) || bare(p);
 }
 export function markPlace(p, own) {
   if (own) { const b = [...p.querySelectorAll(':scope > .bm[data-bm]')].find((x) => x.dataset.bm[0] !== '_'); if (b) return b.dataset.bm; let k = 1; const l = bookmarkNames(true); while (l.includes(`Ref${k}`)) k++; p.prepend(renderRun({ bm: `Ref${k}` })); return `Ref${k}`; }
@@ -492,6 +500,8 @@ export function refresh(e = E.body, page) {
   for (const f of all) {
     const c = f.dataset.f, [k, a] = c.split(' ');
     if (page && /^(STYLEREF|SECTION|SECTIONPAGES|NUMPAGES)$/.test(k)) continue; // the page itself works these out
+    // Web, draft and outline views have no pages, so the numbers last worked out stay.
+    if (!page && !hooks.paged() && f.dataset.t && /^(PAGE|PAGEREF|NUMPAGES|SECTIONPAGES)$/.test(k)) { if (f.textContent !== f.dataset.t) f.textContent = f.dataset.t; continue; }
     let t;
     if (k === 'PAGE' && /\\\*\s*(roman|alphabetic|arabic)/i.test(c)) { const q = hooks.pageNo?.(page || at.get(f)); t = q ? FMT[NUMS[/\\\*\s*(\w+)/.exec(c)[1]] || 'decimal'](q.no) : '1'; } else if (k === 'SEQ') t = String((seq[a] = (seq[a] || 0) + 1));
     else if (k === 'PAGE') t = pageText(page || at.get(f));

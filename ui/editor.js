@@ -83,8 +83,10 @@ function mk(a, f) {
   const fwd = before(a, f);
   return { a, f, start: fwd ? a : f, end: fwd ? f : a, empty: a.p === f.p && a.o === f.o };
 }
+/** A place inside an emoji moves to its end, so that no edit can cut it in half. */
+const outside = (x) => { const [n, o] = dom(x); return n.nodeType === 3 && o && /[\udc00-\udfff]/.test(n.data[o] || '') && /[\ud800-\udbff]/.test(n.data[o - 1]) ? { ...x, o: x.o + 1 } : x; };
 export function setSel(a, f = a, focus = true) {
-  E.cells = null;
+  E.cells = null; const one = a === f; a = outside(a); f = one ? a : outside(f);
   last = mk(a, f);
   const [n1, o1] = dom(a), [n2, o2] = dom(f);
   if (focus && document.activeElement !== E.root) E.root.focus({ preventScroll: true });
@@ -121,10 +123,28 @@ function shot() {
   return s;
 }
 export function resetHistory() { clearTimeout(timer); timer = 0; stack = [shot()]; at = 0; saved = 0; fire('undo'); }
+/** The same writing? The width of a tab and the page number a reference shows are set by the layout, so a change in them is no step to undo. */
+function alike(a, b) {
+  if (a === b) return true;
+  const own = [[' tab-size: ', / tab-size: [\d.]+pt;/y], ['data-t="', /data-t="[^"]*" data-f="PAGEREF [^>]*>[^<]*</y]]; let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && a[i] === b[j]) { i++; j++; continue; }
+    let on = false;
+    for (const [head, re] of own) for (let back = 0; back < 24 && !on; back++) {
+      const x = a.startsWith(head, i - back), y = b.startsWith(head, j - back); if (!x && !y) continue;
+      re.lastIndex = i - back; const p = x && re.exec(a); re.lastIndex = j - back; const q = y && re.exec(b);
+      if (!p && !q || back && !(p && q)) continue;
+      const ni = i - back + (p ? p[0].length : 0), nj = j - back + (q ? q[0].length : 0); if (ni < i || nj < j) continue;
+      i = ni; j = nj; on = true;
+    }
+    if (!on) return false;
+  }
+  return true;
+}
 function push() {
   clearTimeout(timer); timer = 0;
   const s = shot();
-  if (s.html === stack[at]?.html && s.side === stack[at].side && Object.keys(s.objs).every((k) => s.objs[k] === stack[at].objs[k])) return;
+  if (stack[at] && s.side === stack[at].side && Object.keys(s.objs).every((k) => s.objs[k] === stack[at].objs[k]) && alike(stack[at].html, s.html)) return;
   stack.length = at + 1;
   stack.push(s);
   if (stack.length > 200) { stack.shift(); saved--; }
@@ -135,6 +155,18 @@ export const canUndo = () => at > 0 || !!timer;
 export const canRedo = () => at < stack.length - 1;
 export const markSaved = () => { if (timer) push(); saved = at; };
 export const isDirty = () => !!timer || saved !== at;
+/** Changes only the blocks that differ, so that a long document need not be built and set out again. */
+function patch(live, want) {
+  const a = live.childNodes, b = want.childNodes; let i = 0, j = 0; const n = Math.min(a.length, b.length);
+  while (i < n && a[i].isEqualNode(b[i])) i++;
+  while (j < n - i && a[a.length - 1 - j].isEqualNode(b[b.length - 1 - j])) j++;
+  const old = [...a].slice(i, a.length - j), now = [...b].slice(i, b.length - j);
+  if (old.length === now.length) { // the same blocks, some of them changed
+    old.forEach((o, k) => { const w = now[k]; if (o.isEqualNode(w)) return; if (o.nodeName === 'DIV' && w.nodeName === 'DIV' && o.cloneNode(false).isEqualNode(w.cloneNode(false))) patch(o, w); else o.replaceWith(w); });
+    return;
+  }
+  const end = a[a.length - j] || null; old.forEach((o) => o.remove()); now.forEach((w) => live.insertBefore(w, end));
+}
 export function travel(step) {
   if (timer) push();
   const t = stack[at + step];
@@ -143,7 +175,7 @@ export function travel(step) {
   E.root = E.body; E.cells = null;
   Object.assign(D.doc, JSON.parse(t.side));
   D.doc.objs = { ...t.objs };
-  E.body.innerHTML = t.html;
+  const want = document.createElement('template'); want.innerHTML = t.html; patch(E.body, want.content);
   hooks.repaint?.(E.body);
   fire('change', 'undo');
   fire('undo');
@@ -163,6 +195,8 @@ export function barred(r) {
   if (q.collapsed) return false; const x = document.createRange(); x.setStart(q.startContainer, q.startOffset); x.setEnd(q.endContainer, q.endOffset);
   return [...E.root.querySelectorAll('[data-lock]')].some((n) => x.intersectsNode(n));
 }
+/** An item moved to another level of its list: a list with measures of its own keeps them. */
+export const levelled = (lid, lvl) => { const l = D.doc.lists?.[lid]?.[lvl]; return { lvl, il: l?.il ?? null, fi: l?.fi ?? null }; };
 export function commit(kind = 'edit') {
   if (E.hold) return;
   hooks.link?.();
@@ -174,6 +208,7 @@ export function commit(kind = 'edit') {
     renumber(E.root);
     for (const t of E.root.querySelectorAll('table')) edges(t);
     unhang(E.root);
+    if (E.root === E.body) hooks.notes?.();
     push();
   }
   fire('change', kind);
@@ -480,7 +515,7 @@ export function enter() {
   if (!s.empty) s = wipe(s);
   const { p, o } = s.start, d = J(p, 'p');
   if (p.dataset.note) { insertRuns([{ br: 'line' }]); return commit(); }
-  if (d.list && !plen(p)) return formatPara(d.lvl ? { lvl: d.lvl - 1, il: null, fi: null } : { list: null, lid: null, il: null, fi: null }, [p]);
+  if (d.list && !plen(p)) return formatPara(d.lvl ? levelled(d.lid, d.lvl - 1) : { list: null, lid: null, il: null, fi: null }, [p]);
   const keep = pickText(runAt(s.start));
   if (keep.st) delete keep.st;
   const first = cut(p, o);

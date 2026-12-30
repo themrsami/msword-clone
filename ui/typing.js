@@ -85,7 +85,7 @@ export function clipboardPane() {
   if (paneIs('clipboard')) return pane(null);
   pane('clipboard', 'Clipboard', (b) => b.replaceChildren(
     el('div', { className: 'chips' }, el('button', { textContent: 'Paste all', disabled: !H.length || E.locked, onclick: () => [...H].reverse().forEach((h) => put(h.html, h.text)) }), el('button', { textContent: 'Clear all', disabled: !H.length, onclick: () => { H.length = 0; repaintPane('clipboard'); } })),
-    ...(H.length ? H.map((h, i) => { const pic = h.html?.match(/<img[^>]+src="(data:image\/[^"]+)"/)?.[1]; return el('div', { className: 'clipi' }, el('button', { disabled: E.locked, title: 'Paste', onclick: () => put(h.html, h.text) }, pic ? el('img', { src: pic, alt: 'Picture' }) : el('span', { textContent: h.text.trim().slice(0, 220) || 'Item without text' })), el('button', { className: 'x', 'aria-label': 'Remove from the clipboard list', title: 'Remove', onclick: () => { H.splice(i, 1); repaintPane('clipboard'); } }, icon('close'))); }) : [el('p', { className: 'none', textContent: 'What you copy or cut in Foolscap is listed here, up to 24 items, until you close the app.' })])));
+    ...(H.length ? H.map((h, i) => { const pic = h.html?.match(/<img[^>]+src="(data:image\/[^"]+)"/)?.[1]; return el('div', { className: 'clipi' }, el('button', { disabled: E.locked, title: 'Paste', onclick: () => put(h.html, h.text) }, pic ? el('img', { src: pic, alt: 'Picture' }) : el('span', { textContent: h.text.trim().slice(0, 220) || 'Item without text' })), el('button', { className: 'x', 'aria-label': 'Remove from the clipboard list', title: 'Remove', onclick: () => { H.splice(i, 1); repaintPane('clipboard'); } }, icon('close'))); }) : [el('p', { className: 'none', textContent: 'What you copy or cut in Modulus Writer is listed here, up to 24 items, until you close the app.' })])));
 }
 
 /* ---------- paste options ---------- */
@@ -111,9 +111,9 @@ export function pasted(h, t, mode, where) {
 export function initClip(putHtml) { put = putHtml; on('change', () => { if (!quiet) dropChip(); }); document.getElementById('desk').addEventListener('scroll', dropChip, { passive: true }); }
 export async function pasteSpecial(addPicture) {
   let html = '', text = '', pic = null;
-  try { for (const i of await navigator.clipboard.read()) { for (const t of i.types) { if (t === 'text/html') html = await (await i.getType(t)).text(); else if (t === 'text/plain') text = await (await i.getType(t)).text(); else if (t.startsWith('image/')) pic = await i.getType(t); } } } catch { return toast('Foolscap can’t read the clipboard. Copy the item again, then try Paste Special.'); }
-  const o = [html && ['keep', 'Formatted text'], html && ['merge', 'Formatted text, blended with the text around it'], (text || html) && ['text', 'Unformatted text'], pic && ['pic', 'Picture']].filter(Boolean);
+  try { for (const i of await navigator.clipboard.read()) { for (const t of i.types) { if (t === 'text/html') html = await (await i.getType(t)).text(); else if (t === 'text/plain') text = await (await i.getType(t)).text(); else if (t.startsWith('image/')) pic = await i.getType(t); } } } catch { return toast('Modulus Writer can’t read the clipboard. Copy the item again, then try Paste Special.'); }
+  const o = [html && ['keep', 'Formatted text', 'paste', 'Looks as it did where you copied it.'], html && ['merge', 'Match this document', 'painter', 'Keeps bold and italic, and takes the font and size from here.'], (text || html) && ['text', 'Unformatted text', 'text', 'Just the words.'], pic && ['pic', 'Picture', 'image', 'The copied picture.']].filter(Boolean);
   if (!o.length) return toast('There is nothing on the clipboard to paste.');
-  dialog({ title: 'Paste Special', ok: 'Paste', fields: [{ id: 'k', type: 'select', label: 'Paste as', value: o[0][0], options: o }], done: ({ k }) => { setTimeout(() => (k === 'pic' ? addPicture(pic) : put(html, text, k))); } });
+  dialog({ title: 'Paste Special', ok: 'Paste', fields: [{ id: 'k', type: 'tiles', look: 'row', label: 'Paste as', value: o[0][0], options: o }], done: ({ k }) => { setTimeout(() => (k === 'pic' ? addPicture(pic) : put(html, text, k))); } });
 }
 void J; void plen;

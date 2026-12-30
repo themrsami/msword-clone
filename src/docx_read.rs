@@ -466,7 +466,7 @@ pub fn read(bytes: &[u8]) -> Result<Loaded, String> {
         let mut f = r.defaults.clone();
         merge(&mut f, &r.resolve_style(&raw));
         let num = f.num.filter(|n| n.0 != 0).and_then(|(id, lvl)| r.nums.get(&id).and_then(|m| m.get(&lvl)).map(|l| {
-            let (kind, dl, df) = (list_kind(&l.0, &l.1, lvl), 36.0 + 36.0 * lvl as f32, -18.0);
+            let (kind, dl, df) = (list_kind(&l.0, &l.1, lvl, r.nums.get(&id).and_then(|m| m.get(&1)).map(|n| n.1.as_str())), 36.0 + 36.0 * lvl as f32, -18.0);
             let (il, fi) = (f.p.il.unwrap_or(l.2), f.p.fi.unwrap_or(l.3));
             serde_json::json!({ "list": kind, "lvl": lvl, "lid": id, "il": ((il - dl).abs() > 0.5).then_some(il), "fi": ((fi - df).abs() > 0.5).then_some(fi) })
         }));
@@ -779,7 +779,7 @@ impl R<'_> {
         }
         if let Some((id, lvl)) = direct.num.or(st.num).filter(|n| n.0 != 0) {
             if let Some((f, t, il, fi, ..)) = self.nums.get(&id).and_then(|m| m.get(&lvl)).cloned() {
-                let kind = list_kind(&f, &t, lvl);
+                let kind = list_kind(&f, &t, lvl, self.nums.get(&id).and_then(|m| m.get(&1)).map(|n| n.1.as_str()));
                 p.list = Some(kind.into());
                 // Remember a list that counts or looks different from the built-in kind.
                 if !self.lists.contains_key(&id.to_string()) {
@@ -1387,8 +1387,9 @@ fn table_border(b: &El) -> String {
         _ => "none",
     }.into()
 }
-fn list_kind(fmt: &str, text: &str, lvl: u8) -> &'static str {
-    if text.matches('%').count() > 1 {
+/// `under` is the text of the second level: the first level of 1, 1.1, 1.1.1 looks like any other number.
+fn list_kind(fmt: &str, text: &str, lvl: u8, under: Option<&str>) -> &'static str {
+    if text.matches('%').count() > 1 || lvl == 0 && fmt == "decimal" && !text.ends_with(')') && under.is_some_and(|u| u.contains("%1.%2")) {
         return "multi";
     }
     let base = |k: &'static str| if crate::docx_write::level(k, lvl as usize).0 == fmt { Some(k) } else { None };

@@ -32,10 +32,15 @@ pub fn bad_name(n: &str) -> Option<String> {
     if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.ends_with(|c: char| c.is_ascii_digit())) { return Some(format!("Windows keeps the name {base} for itself. Choose another.")) }
     None
 }
+/// %USERPROFILE% and the like, as in Windows' own address bar.
+fn expand(name: &str) -> String {
+    let Some((var, rest)) = name.strip_prefix('%').and_then(|n| n.split_once('%')) else { return name.into() };
+    std::env::var(var).map_or_else(|_| name.into(), |v| v + rest)
+}
 pub enum Found { File(PathBuf), Folder(PathBuf) }
 /// `name` is what was typed: a plain name, or a whole path.
 pub fn resolve(dir: &Path, name: &str, ext: &[&str], save: bool) -> Result<Found, String> {
-    let name = name.trim().trim_matches('"');
+    let name = &expand(name.trim().trim_matches('"'));
     let whole = Path::new(name).is_absolute();
     let mut p = if whole { PathBuf::from(name) } else { dir.join(name) };
     if !name.is_empty() && p.is_dir() { return Ok(Found::Folder(p)) }
@@ -47,7 +52,7 @@ pub fn resolve(dir: &Path, name: &str, ext: &[&str], save: bool) -> Result<Found
     } else if !p.is_file() {
         let q = ext.iter().map(|x| p.with_file_name(format!("{last}.{x}"))).find(|q| q.is_file());
         p = q.ok_or_else(|| format!("There is no file called {last} here."))?;
-    } else if !fits(&last, ext) { return Err(format!("Foolscap can’t use that kind of file here. It takes {}.", ext.iter().map(|x| format!(".{x}")).collect::<Vec<_>>().join(", "))) }
+    } else if !fits(&last, ext) { return Err(format!("Modulus Writer can’t use that kind of file here. It takes {}.", ext.iter().map(|x| format!(".{x}")).collect::<Vec<_>>().join(", "))) }
     Ok(Found::File(p))
 }
 #[cfg(test)]
